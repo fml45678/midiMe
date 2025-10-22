@@ -690,7 +690,7 @@ void handleRoot() {
     html += "</div>";
   }
 
-  html += R"(
+  // html += R"(
             html += R"(
             </div>
             
@@ -795,7 +795,7 @@ void handleRoot() {
     html += "                    <label>Bank " + String(bank + 1) + ":</label>\n";
     html += "                    <button type=\"button\" class=\"button\" onclick=\"location.href='/bank?b=" + String(bank) + "'\">Configure Bank " + String(bank + 1) + "</button>\n";
     if(bank == currentBank) {
-      html += "                    <span style=\"margin-left: 10px; color: #4CAF50; font-weight: bold;\">★ ACTIVE</span>\n";
+      html += "                    <span style=\"margin-left: 10px; color: #4CAF50; font-weight: bold;\"> ACTIVE</span>\n";
     }
     html += "                </div>\n";
   }
@@ -943,7 +943,7 @@ void handleSave() {
             Your MIDI controller settings have been updated successfully!
         </div>
         <p>You will be redirected back to the configuration page in 3 seconds...</p>
-        <a href="/">← Back to Configuration</a>
+        <a href="/">Back to Configuration</a>
     </div>
 </body>
 </html>
@@ -1060,7 +1060,7 @@ void handleBank() {
             
             <div style="text-align: center; margin: 20px 0;">
                 <button type="submit" class="button">Save Bank Configuration</button>
-                <button type="button" class="button" onclick="location.href='/'">← Back to Main Config</button>
+                <button type="button" class="button" onclick="location.href='/'">Back to Main Config</button>
             </div>
         </form>
     </div>
