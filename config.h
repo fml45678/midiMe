@@ -47,30 +47,18 @@
 // =============================================================================
 
 // Number of buttons (don't change this unless you modify the hardware)
-#define NUM_BUTTONS 7
+#define NUM_BUTTONS 1
 
 // Button pin numbers (GPIO pins your buttons are connected to)
 const int BUTTON_PINS[NUM_BUTTONS] = {
-  7,   // Button 1
-  8,   // Button 2  
-  9,   // Button 3
-  10,  // Button 4
-  11,  // Button 5
-  13,  // Button 6
-  12   // Button 7
+  10   // Button 1
 };
 
 // MIDI Notes for each button
 // Use standard MIDI note numbers (0-127) or note names
 // Common notes: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, B4=71, C5=72
 const int BUTTON_NOTES[NUM_BUTTONS] = {
-  60,  // Button 1: C4
-  62,  // Button 2: D4
-  64,  // Button 3: E4
-  67,  // Button 4: G4
-  69,  // Button 5: A4
-  71,  // Button 6: B4
-  72   // Button 7: C5
+  60   // Button 1: C4
 };
 
 // =============================================================================
@@ -78,16 +66,12 @@ const int BUTTON_NOTES[NUM_BUTTONS] = {
 // =============================================================================
 
 // Number of potentiometers
-#define NUM_POTS 6
+#define NUM_POTS 2
 
 // Potentiometer pin numbers (analog pins)
 const int POT_PINS[NUM_POTS] = {
-  1,  // Pot 1
-  2,  // Pot 2
-  3,  // Pot 3
-  4,  // Pot 4
-  5,  // Pot 5
-  6   // Pot 6
+  11,  // Pot 1
+  12   // Pot 2
 };
 
 // MIDI CC (Control Change) numbers for each potentiometer
@@ -96,33 +80,34 @@ const int POT_PINS[NUM_POTS] = {
 // 12-31 = General Purpose, 64 = Sustain, 65 = Portamento
 const int POT_CC_NUMBERS[NUM_POTS] = {
   7,   // Pot 1: Channel Volume
-  10,  // Pot 2: Pan
-  1,   // Pot 3: Modulation Wheel
-  5,   // Pot 4: Portamento Time
-  8,   // Pot 5: Balance
-  12   // Pot 6: Effect Control 1
+  10   // Pot 2: Pan
 };
 
 // Potentiometer types: 0 = CC (Control Change), 1 = PB (Pitch Bend)
 // Set to 1 for pitch bend, 0 for standard CC control
 const int POT_TYPES[NUM_POTS] = {
   0,   // Pot 1: CC (Volume)
-  0,   // Pot 2: CC (Pan)
-  0,   // Pot 3: CC (Modulation)
-  0,   // Pot 4: CC (Portamento)
-  0,   // Pot 5: CC (Balance)
-  0    // Pot 6: CC (Effect)
+  0    // Pot 2: CC (Pan)
 };
 
 // =============================================================================
 // LED CONFIGURATION
 // =============================================================================
 
-// LED strip settings
-#define LED_DATA_PIN 48
-#define NUM_LEDS 1  // Change this to match your actual number of LEDs
+// Traditional LED configuration (non-addressable LEDs)
+#define USE_TRADITIONAL_LEDS true
+#define NUM_TRADITIONAL_LEDS 1
 
-// LED colors (you can change these)
+// Traditional LED pin numbers
+const int LED_PINS[NUM_TRADITIONAL_LEDS] = {
+  1   // LED 1 (corresponds to button activity)
+};
+
+// LED strip settings (disabled when using traditional LEDs)
+#define LED_DATA_PIN 48
+#define NUM_LEDS 1  // Addressable LED on pin 48
+
+// LED colors (for addressable LED or compatibility)
 #define LED_COLOR_ON CRGB::Red      // Color when button is pressed
 #define LED_COLOR_OFF CRGB::Black   // Color when button is released
 
@@ -134,8 +119,8 @@ const int POT_TYPES[NUM_POTS] = {
 #define MIDI_BAUD_RATE MIDI_BAUD
 
 // Sleep wake-up pins (buttons that can wake the device from sleep)
-// Currently only button 1 (pin 7) can wake the device
-#define WAKEUP_PIN_MASK (1ULL << 7)
+// Currently only button 1 (pin 10) can wake the device
+#define WAKEUP_PIN_MASK (1ULL << 10)
 
 // ========================================
 // SERIAL MIDI CONFIGURATION
@@ -170,7 +155,7 @@ const int POT_TYPES[NUM_POTS] = {
 // Number of banks (2-8 recommended)
 #define NUM_BANKS 4
 
-// Bank button assignment (-1 = disabled, 0-6 = button index)
+// Bank button assignment (-1 = disabled, 0 = button index for single button)
 // Set to the index of the button that will cycle through banks
 // Example: 0 = Button 1 will be the bank button
 // When set to -1, bank switching is disabled

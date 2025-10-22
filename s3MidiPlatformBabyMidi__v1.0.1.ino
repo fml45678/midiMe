@@ -48,7 +48,7 @@ void switchToBank(int newBank);
 #define BANK_SIZE ((NUM_BUTTONS + NUM_POTS + NUM_POTS) * sizeof(int))
 
 // LED setup using configuration
-CRGB leds[NUM_LEDS];
+CRGB leds[NUM_LEDS > 0 ? NUM_LEDS : 1];  // Ensure at least 1 element for array
 
 // Runtime LED colors (will be loaded from EEPROM or use defaults)
 CRGB runtime_led_color_on = LED_COLOR_ON;
@@ -85,9 +85,10 @@ bool wifiSetupComplete = false;
 unsigned long bootTime = 0;
 const unsigned long WIFI_ENABLE_WINDOW = 5000; // 5 seconds
 
-// Button sequence to enable WiFi: Press buttons 1, 2, and 3 simultaneously
-const int WIFI_ENABLE_BUTTONS[] = {0, 1, 2}; // Button indices (0-based)
-const int WIFI_ENABLE_BUTTON_COUNT = 3;
+// Button sequence to enable WiFi: Hold button for 3 seconds during boot
+const int WIFI_ENABLE_BUTTONS[] = {0}; // Button index (0-based)
+const int WIFI_ENABLE_BUTTON_COUNT = 1;
+const unsigned long WIFI_ENABLE_HOLD_TIME = 3000; // 3 seconds
 #endif
 
 #if OTA_ENABLED
@@ -103,17 +104,31 @@ void initializeWiFi() {
   
   // Show connecting status with blinking LED
   while (WiFi.status() != WL_CONNECTED && (millis() - wifiConnectStart < (WIFI_TIMEOUT_SECONDS * 1000))) {
-    // Blink blue while connecting
+    // Blink LEDs while connecting
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], HIGH);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Blue;
     }
     FastLED.show();
+    #endif
     delay(250);
     
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], LOW);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = LED_COLOR_OFF;
     }
     FastLED.show();
+    #endif
     delay(250);
     
     Serial.print(".");
@@ -125,24 +140,50 @@ void initializeWiFi() {
     Serial.print("WiFi connected! IP address: ");
     Serial.println(WiFi.localIP());
     
-    // Show success with green LEDs
+    // Show success with LEDs
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], HIGH);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Green;
     }
     FastLED.show();
+    #endif
     delay(1000);
     
-    // Clear LEDs
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], LOW);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = LED_COLOR_OFF;
     }
     FastLED.show();
+    #endif
   } else {
     Serial.println();
     Serial.println("WiFi connection failed - continuing without OTA");
     wifiConnected = false;
     
-    // Show failure with red LEDs
+    // Show failure with LEDs (rapid blinking)
+    #if USE_TRADITIONAL_LEDS
+    for(int flash = 0; flash < 5; flash++) {
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], HIGH);
+      }
+      delay(100);
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], LOW);
+      }
+      delay(100);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Red;
     }
@@ -154,6 +195,7 @@ void initializeWiFi() {
       leds[i] = LED_COLOR_OFF;
     }
     FastLED.show();
+    #endif
   }
 }
 
@@ -175,29 +217,52 @@ void initializeOTA() {
     }
     Serial.println("Start updating " + type);
     
-    // Show OTA start with purple LEDs
+    // Show OTA start with LEDs
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], HIGH);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Purple;
     }
     FastLED.show();
+    #endif
   });
   
   ArduinoOTA.onEnd([]() {
     Serial.println("\nEnd");
     otaInProgress = false;
     
-    // Show completion with white LEDs
+    // Show completion with LEDs
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], HIGH);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::White;
     }
     FastLED.show();
+    #endif
   });
   
   ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
     Serial.printf("Progress: %u%%\r", (progress / (total / 100)));
     
-    // Show progress with LED brightness
+    // Show progress with LED blinking
     int percentage = progress / (total / 100);
+    #if USE_TRADITIONAL_LEDS
+    // Blink LEDs faster as progress increases
+    if(percentage % 10 == 0) {
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], !digitalRead(LED_PINS[i])); // Toggle
+      }
+    }
+    #endif
+    #if NUM_LEDS > 0
     int brightness = map(percentage, 0, 100, 10, 255);
     
     for(int i = 0; i < NUM_LEDS; i++) {
@@ -205,6 +270,7 @@ void initializeOTA() {
       leds[i].fadeToBlackBy(255 - brightness);
     }
     FastLED.show();
+    #endif
   });
   
   ArduinoOTA.onError([](ota_error_t error) {
@@ -223,12 +289,26 @@ void initializeOTA() {
     
     otaInProgress = false;
     
-    // Show error with red LEDs
+    // Show error with LEDs (rapid blinking)
+    #if USE_TRADITIONAL_LEDS
+    for(int flash = 0; flash < 10; flash++) {
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], HIGH);
+      }
+      delay(100);
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], LOW);
+      }
+      delay(100);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Red;
     }
     FastLED.show();
     delay(2000);
+    #endif
   });
   
   ArduinoOTA.begin();
@@ -263,7 +343,16 @@ void setup() {
   // Configure Serial1 for MIDI
   Serial1.begin(MIDI_BAUD_RATE, SERIAL_8N1, SERIAL_MIDI_RX, SERIAL_MIDI_TX);
   
-  // Initialize LED strip using configuration
+  // Initialize LED pins
+  #if USE_TRADITIONAL_LEDS
+  for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+    pinMode(LED_PINS[i], OUTPUT);
+    digitalWrite(LED_PINS[i], LOW); // Start with LEDs off
+  }
+  #endif
+  
+  // Initialize addressable LED strip (always initialize if NUM_LEDS > 0)
+  #if NUM_LEDS > 0
   FastLED.addLeds<WS2812B, LED_DATA_PIN, GRB>(leds, NUM_LEDS);
   
   // Clear all LEDs
@@ -271,24 +360,24 @@ void setup() {
     leds[i] = runtime_led_color_off;
   }
   FastLED.show();
+  #endif
   
   #if OTA_ENABLED
-  // Flash LEDs yellow to indicate WiFi enable window is active (5 seconds)
-  for(int flash = 0; flash < 2; flash++) {
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = CRGB::Yellow;
-    }
-    FastLED.show();
-    delay(150);
-    
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = runtime_led_color_off;
-    }
-    FastLED.show();
-    delay(150);
-  }
+  // Auto-enable WiFi at startup
+  wifiEnabled = true;
+  wifiSetupComplete = true;
   
-  Serial.println("Press buttons 1+2+3 together within 5 seconds to enable WiFi");
+  Serial.println("Auto-starting WiFi connection...");
+  
+  // Initialize WiFi and OTA immediately
+  initializeWiFi();
+  if (wifiConnected) {
+    initializeOTA();
+    
+    #if WEB_CONFIG_ENABLED
+    initializeWebServer();
+    #endif
+  }
   #endif
   
   Serial.println("Setup complete!");
@@ -305,46 +394,62 @@ void checkWiFiEnableSequence() {
     return;
   }
   
-  // Check if all required buttons are pressed
-  bool allPressed = true;
-  for(int i = 0; i < WIFI_ENABLE_BUTTON_COUNT; i++) {
-    int buttonIndex = WIFI_ENABLE_BUTTONS[i];
-    if(buttons[buttonIndex]->getButtonState() != Button::Pressed) {
-      allPressed = false;
-      break;
-    }
-  }
+  // Check if button is held down
+  static unsigned long buttonPressStart = 0;
+  static bool buttonWasPressed = false;
   
-  // If sequence detected and WiFi not already enabled
-  if(allPressed && !wifiEnabled) {
-    wifiEnabled = true;
-    wifiSetupComplete = true;
-    
-    Serial.println("WiFi enable sequence detected!");
-    
-    // Flash LEDs cyan to indicate WiFi enabling
-    for(int flash = 0; flash < 3; flash++) {
-      for(int i = 0; i < NUM_LEDS; i++) {
-        leds[i] = CRGB::Cyan;
-      }
-      FastLED.show();
-      delay(200);
+  bool buttonPressed = (buttons[0]->getButtonState() == Button::Pressed);
+  
+  if(buttonPressed && !buttonWasPressed) {
+    // Button just pressed
+    buttonPressStart = millis();
+    buttonWasPressed = true;
+  } else if(!buttonPressed && buttonWasPressed) {
+    // Button just released
+    buttonWasPressed = false;
+  } else if(buttonPressed && buttonWasPressed) {
+    // Button is being held
+    if(millis() - buttonPressStart >= WIFI_ENABLE_HOLD_TIME && !wifiEnabled) {
+      wifiEnabled = true;
+      wifiSetupComplete = true;
       
-      for(int i = 0; i < NUM_LEDS; i++) {
-        leds[i] = runtime_led_color_off;
-      }
-      FastLED.show();
-      delay(200);
-    }
-    
-    // Initialize WiFi and OTA
-    initializeWiFi();
-    if (wifiConnected) {
-      initializeOTA();
+      Serial.println("WiFi enable sequence detected (button held)!");
       
-      #if WEB_CONFIG_ENABLED
-      initializeWebServer();
-      #endif
+      // Flash LEDs to indicate WiFi enabling
+      for(int flash = 0; flash < 3; flash++) {
+        #if USE_TRADITIONAL_LEDS
+        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+          digitalWrite(LED_PINS[i], HIGH);
+        }
+        delay(200);
+        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+          digitalWrite(LED_PINS[i], LOW);
+        }
+        delay(200);
+        #else
+        for(int i = 0; i < NUM_LEDS; i++) {
+          leds[i] = CRGB::Cyan;
+        }
+        FastLED.show();
+        delay(200);
+        
+        for(int i = 0; i < NUM_LEDS; i++) {
+          leds[i] = runtime_led_color_off;
+        }
+        FastLED.show();
+        delay(200);
+        #endif
+      }
+      
+      // Initialize WiFi and OTA
+      initializeWiFi();
+      if (wifiConnected) {
+        initializeOTA();
+        
+        #if WEB_CONFIG_ENABLED
+        initializeWebServer();
+        #endif
+      }
     }
   }
 }
@@ -1226,16 +1331,30 @@ void switchToBank(int newBank) {
   
   // Visual feedback: flash LED indicating bank number
   for(int flash = 0; flash < newBank + 1; flash++) {
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], HIGH);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = CRGB::Green;
     }
     FastLED.show();
+    #endif
     delay(150);
     
+    #if USE_TRADITIONAL_LEDS
+    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+      digitalWrite(LED_PINS[i], LOW);
+    }
+    #endif
+    #if NUM_LEDS > 0
     for(int i = 0; i < NUM_LEDS; i++) {
       leds[i] = runtime_led_color_off;
     }
     FastLED.show();
+    #endif
     delay(150);
   }
   
@@ -1266,13 +1385,8 @@ void checkBankSwitch() {
 
 void loop() {
   #if OTA_ENABLED
-  // Check for WiFi enable sequence during boot window
-  if(!wifiSetupComplete) {
-    checkWiFiEnableSequence();
-  }
-  
-  // Handle OTA updates only if WiFi is enabled
-  if (wifiEnabled && wifiConnected) {
+  // Handle OTA updates if WiFi is connected
+  if (wifiConnected) {
     ArduinoOTA.handle();
     
     #if WEB_CONFIG_ENABLED
@@ -1293,20 +1407,34 @@ void loop() {
   
   Control_Surface.loop(); 
   
-  // Handle button states and LEDs dynamically
+  // Handle button states and LEDs - only button activity controls LEDs
   for(int i = 0; i < NUM_BUTTONS; i++) {
     if (buttons[i]->getButtonState() == Button::Falling) {
-      // Button pressed - turn on LEDs with runtime color
+      // Button pressed - turn on all LEDs
+      #if USE_TRADITIONAL_LEDS
+      for(int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
+        digitalWrite(LED_PINS[j], HIGH);
+      }
+      #endif
+      #if NUM_LEDS > 0
       for(int j = 0; j < NUM_LEDS; j++) {
         leds[j] = runtime_led_color_on;
       }
       FastLED.show();
+      #endif
     } else if(buttons[i]->getButtonState() == Button::Rising) {
-      // Button released - turn off LEDs with runtime color
+      // Button released - turn off all LEDs
+      #if USE_TRADITIONAL_LEDS
+      for(int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
+        digitalWrite(LED_PINS[j], LOW);
+      }
+      #endif
+      #if NUM_LEDS > 0
       for(int j = 0; j < NUM_LEDS; j++) {
         leds[j] = runtime_led_color_off;
       }
       FastLED.show();
+      #endif
     }
   }
 }
