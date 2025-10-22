@@ -160,4 +160,25 @@ const int POT_TYPES[NUM_POTS] = {
 #define WEB_USERNAME "admin"      // Leave empty "" for no authentication
 #define WEB_PASSWORD "midi123"    // Leave empty "" for no authentication
 
+// ========================================
+// BANK SWITCHING CONFIGURATION
+// ========================================
+
+// Enable/disable bank switching feature
+#define BANK_ENABLED true
+
+// Number of banks (2-8 recommended)
+#define NUM_BANKS 4
+
+// Bank button assignment (-1 = disabled, 0-6 = button index)
+// Set to the index of the button that will cycle through banks
+// Example: 0 = Button 1 will be the bank button
+// When set to -1, bank switching is disabled
+#define BANK_BUTTON 0
+
+// Bank change mode:
+// 0 = Cycle through banks (press to go to next bank, wraps around)
+// 1 = Toggle mode (press once for bank 2, press again for bank 1, etc.)
+#define BANK_MODE 0
+
 #endif // CONFIG_H

@@ -27,15 +27,25 @@ void initializeMIDIControls();
 void reinitializeMIDIControls();
 void initializeWebServer();
 #endif
+#if BANK_ENABLED && WEB_CONFIG_ENABLED
+void switchToBank(int newBank);
+#endif
 
 // EEPROM configuration - moved outside conditional block
-#define EEPROM_SIZE 512
+#define EEPROM_SIZE 2048  // Increased for bank storage
 #define BUTTON_NOTES_ADDR 0
 #define POT_CC_ADDR (NUM_BUTTONS * sizeof(int))
 #define POT_TYPES_ADDR (POT_CC_ADDR + NUM_POTS * sizeof(int))
 #define MIDI_CHANNEL_ADDR (POT_TYPES_ADDR + NUM_POTS * sizeof(int))
 #define LED_COLOR_ON_ADDR (MIDI_CHANNEL_ADDR + sizeof(int))
 #define LED_COLOR_OFF_ADDR (LED_COLOR_ON_ADDR + sizeof(uint32_t))
+#define BANK_ENABLED_ADDR (LED_COLOR_OFF_ADDR + sizeof(uint32_t))
+#define BANK_BUTTON_ADDR (BANK_ENABLED_ADDR + sizeof(int))
+#define CURRENT_BANK_ADDR (BANK_BUTTON_ADDR + sizeof(int))
+// Bank data starts here - each bank stores button notes and pot CC numbers
+#define BANK_DATA_ADDR (CURRENT_BANK_ADDR + sizeof(int))
+// Each bank uses: NUM_BUTTONS * sizeof(int) + NUM_POTS * sizeof(int) + NUM_POTS * sizeof(int)
+#define BANK_SIZE ((NUM_BUTTONS + NUM_POTS + NUM_POTS) * sizeof(int))
 
 // LED setup using configuration
 CRGB leds[NUM_LEDS];
@@ -55,6 +65,15 @@ BidirectionalMIDI_PipeFactory<3> pipes;
 NoteButton* buttons[NUM_BUTTONS];
 CCPotentiometer* ccPotentiometers[NUM_POTS];
 PBPotentiometer* pbPotentiometers[NUM_POTS];
+
+// Bank switching variables
+#if BANK_ENABLED && WEB_CONFIG_ENABLED
+int currentBank = 0;              // Current active bank (0-based)
+bool bankingEnabled = false;      // Runtime enable/disable
+int bankButton = BANK_BUTTON;     // Which button triggers bank change
+unsigned long lastBankChange = 0; // Debounce for bank switching
+const unsigned long BANK_DEBOUNCE = 300; // milliseconds
+#endif
 
 #if OTA_ENABLED
 // WiFi and OTA status variables
@@ -340,6 +359,14 @@ int runtime_pot_cc_numbers[NUM_POTS];
 int runtime_pot_types[NUM_POTS];  // 0 = CC, 1 = Pitch Bend
 int runtime_midi_channel = MIDI_CHANNEL;
 
+#if BANK_ENABLED
+// Bank configuration arrays - stores values for all banks
+// Format: [bank][control_index]
+int bank_button_notes[NUM_BANKS][NUM_BUTTONS];
+int bank_pot_cc_numbers[NUM_BANKS][NUM_POTS];
+int bank_pot_types[NUM_BANKS][NUM_POTS];
+#endif
+
 // Load configuration from EEPROM
 void loadConfigFromEEPROM() {
   Serial.println("Loading configuration from EEPROM...");
@@ -393,6 +420,63 @@ void loadConfigFromEEPROM() {
     runtime_led_color_off = CRGB(colorOff);
   }
   
+  #if BANK_ENABLED
+  // Load bank configuration
+  EEPROM.get(BANK_ENABLED_ADDR, bankingEnabled);
+  EEPROM.get(BANK_BUTTON_ADDR, bankButton);
+  EEPROM.get(CURRENT_BANK_ADDR, currentBank);
+  
+  // Validate bank settings
+  if(bankButton < -1 || bankButton >= NUM_BUTTONS) {
+    bankButton = BANK_BUTTON;
+  }
+  if(currentBank < 0 || currentBank >= NUM_BANKS) {
+    currentBank = 0;
+  }
+  
+  // Load bank data for all banks
+  for(int bank = 0; bank < NUM_BANKS; bank++) {
+    int bankOffset = BANK_DATA_ADDR + (bank * BANK_SIZE);
+    
+    // Load button notes for this bank
+    for(int i = 0; i < NUM_BUTTONS; i++) {
+      EEPROM.get(bankOffset + i * sizeof(int), bank_button_notes[bank][i]);
+      if(bank_button_notes[bank][i] < 0 || bank_button_notes[bank][i] > 127) {
+        bank_button_notes[bank][i] = BUTTON_NOTES[i];
+      }
+    }
+    
+    // Load pot CC numbers for this bank
+    for(int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (i * sizeof(int));
+      EEPROM.get(offset, bank_pot_cc_numbers[bank][i]);
+      if(bank_pot_cc_numbers[bank][i] < 0 || bank_pot_cc_numbers[bank][i] > 127) {
+        bank_pot_cc_numbers[bank][i] = POT_CC_NUMBERS[i];
+      }
+    }
+    
+    // Load pot types for this bank
+    for(int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (NUM_POTS * sizeof(int)) + (i * sizeof(int));
+      EEPROM.get(offset, bank_pot_types[bank][i]);
+      if(bank_pot_types[bank][i] < 0 || bank_pot_types[bank][i] > 1) {
+        bank_pot_types[bank][i] = POT_TYPES[i];
+      }
+    }
+  }
+  
+  Serial.print("Banking ");
+  Serial.print(bankingEnabled ? "enabled" : "disabled");
+  if(bankingEnabled && bankButton >= 0) {
+    Serial.print(", bank button: ");
+    Serial.print(bankButton + 1);
+    Serial.print(", current bank: ");
+    Serial.println(currentBank + 1);
+  } else {
+    Serial.println();
+  }
+  #endif
+  
   Serial.println("Configuration loaded from EEPROM");
 }
 
@@ -419,6 +503,35 @@ void saveConfigToEEPROM() {
   uint32_t colorOff = (uint32_t)runtime_led_color_off;
   EEPROM.put(LED_COLOR_ON_ADDR, colorOn);
   EEPROM.put(LED_COLOR_OFF_ADDR, colorOff);
+  
+  #if BANK_ENABLED
+  // Save bank configuration
+  EEPROM.put(BANK_ENABLED_ADDR, bankingEnabled);
+  EEPROM.put(BANK_BUTTON_ADDR, bankButton);
+  EEPROM.put(CURRENT_BANK_ADDR, currentBank);
+  
+  // Save bank data for all banks
+  for(int bank = 0; bank < NUM_BANKS; bank++) {
+    int bankOffset = BANK_DATA_ADDR + (bank * BANK_SIZE);
+    
+    // Save button notes for this bank
+    for(int i = 0; i < NUM_BUTTONS; i++) {
+      EEPROM.put(bankOffset + i * sizeof(int), bank_button_notes[bank][i]);
+    }
+    
+    // Save pot CC numbers for this bank
+    for(int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (i * sizeof(int));
+      EEPROM.put(offset, bank_pot_cc_numbers[bank][i]);
+    }
+    
+    // Save pot types for this bank
+    for(int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (NUM_POTS * sizeof(int)) + (i * sizeof(int));
+      EEPROM.put(offset, bank_pot_types[bank][i]);
+    }
+  }
+  #endif
   
   EEPROM.commit();
   
@@ -534,6 +647,58 @@ void handleRoot() {
                 </div>
             </div>
             
+            )";
+  
+  #if BANK_ENABLED
+  html += R"(
+            <div class="section">
+                <h2>Bank Switching</h2>
+                <div class="control-group">
+                    <label>Enable Banking:</label>
+                    <input type="checkbox" name="bankEnabled" value="1" )" + String(bankingEnabled ? "checked" : "") + R"( style="width: 20px; height: 20px;">
+                    <span style="margin-left: 10px; color: #666;">Allow switching between multiple MIDI mappings</span>
+                </div>
+                <div class="control-group">
+                    <label>Bank Button:</label>
+                    <select name="bankBtn" style="padding: 5px; border: 1px solid #ccc; border-radius: 3px;">
+                        <option value="-1" )" + String(bankButton == -1 ? "selected" : "") + R"(>Disabled</option>
+)";
+  
+  for(int i = 0; i < NUM_BUTTONS; i++) {
+    html += "                        <option value=\"" + String(i) + "\"" + String(bankButton == i ? " selected" : "") + ">Button " + String(i + 1) + "</option>\n";
+  }
+  
+  html += R"(
+                    </select>
+                    <span style="margin-left: 10px; color: #666;">Button to cycle through banks</span>
+                </div>
+                <div class="control-group">
+                    <label>Current Bank:</label>
+                    <span style="font-weight: bold; color: #2196F3;">)" + String(currentBank + 1) + R"( of )" + String(NUM_BANKS) + R"(</span>
+                </div>
+                
+                <p style="margin-top: 15px; padding: 10px; background: #e3f2fd; border-left: 4px solid #2196F3; border-radius: 3px;">
+                    <strong>Configure Banks:</strong> Select a bank below to configure its button notes and potentiometer CC numbers. 
+                    Each bank can have different MIDI mappings. Click "Configure" to edit a specific bank.
+                </p>
+                
+)";
+
+  // Add bank configuration buttons
+  for(int bank = 0; bank < NUM_BANKS; bank++) {
+    html += "                <div class=\"control-group\">\n";
+    html += "                    <label>Bank " + String(bank + 1) + ":</label>\n";
+    html += "                    <button type=\"button\" class=\"button\" onclick=\"location.href='/bank?b=" + String(bank) + "'\">Configure Bank " + String(bank + 1) + "</button>\n";
+    if(bank == currentBank) {
+      html += "                    <span style=\"margin-left: 10px; color: #4CAF50; font-weight: bold;\">★ ACTIVE</span>\n";
+    }
+    html += "                </div>\n";
+  }
+  
+  html += "            </div>\n";
+  #endif
+  
+  html += R"(
             <div class="section">
                 <h2>LED Colors</h2>
                 <p>Set LED colors for button press and release states:</p>
@@ -611,6 +776,18 @@ void handleSave() {
       runtime_midi_channel = channel;
     }
   }
+  
+  #if BANK_ENABLED
+  // Parse bank settings
+  bankingEnabled = webServer.hasArg("bankEnabled");
+  
+  if(webServer.hasArg("bankBtn")) {
+    int btn = webServer.arg("bankBtn").toInt();
+    if(btn >= -1 && btn < NUM_BUTTONS) {
+      bankButton = btn;
+    }
+  }
+  #endif
   
   // Parse LED colors
   if(webServer.hasArg("colorOn")) {
@@ -692,10 +869,195 @@ void handleReset() {
   webServer.send(302, "text/plain", "");
 }
 
+#if BANK_ENABLED
+// Handle bank configuration page
+void handleBank() {
+  if(!webServer.hasArg("b")) {
+    webServer.send(400, "text/plain", "Bank parameter missing");
+    return;
+  }
+  
+  int bank = webServer.arg("b").toInt();
+  if(bank < 0 || bank >= NUM_BANKS) {
+    webServer.send(400, "text/plain", "Invalid bank number");
+    return;
+  }
+  
+  String html = R"(
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Configure Bank )" + String(bank + 1) + R"(</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f0f0f0; }
+        .container { max-width: 800px; margin: 0 auto; background: white; padding: 20px; border-radius: 10px; }
+        h1 { color: #333; text-align: center; }
+        .section { margin: 20px 0; padding: 15px; background: #f9f9f9; border-radius: 5px; }
+        .control-group { margin: 10px 0; display: flex; align-items: center; }
+        label { width: 120px; font-weight: bold; }
+        input[type="number"] { padding: 5px; border: 1px solid #ccc; border-radius: 3px; width: 80px; }
+        select { padding: 5px; border: 1px solid #ccc; border-radius: 3px; }
+        .button { padding: 10px 20px; background: #2196F3; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; }
+        .button:hover { background: #1976D2; }
+        .info { background: #e3f2fd; border-left: 4px solid #2196F3; padding: 10px; margin: 10px 0; border-radius: 3px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Configure Bank )" + String(bank + 1) + R"(</h1>
+        
+        <div class="info">
+            <strong>Editing Bank )" + String(bank + 1) + R"( of )" + String(NUM_BANKS) + R"(</strong><br>
+            Configure MIDI notes and CC numbers for this bank. These settings will be active when you switch to this bank.
+        </div>
+        
+        <form action="/saveBank" method="POST">
+            <input type="hidden" name="bank" value=")" + String(bank) + R"(">
+            
+            <div class="section">
+                <h2>Button MIDI Notes</h2>
+)";
+
+  // Add button inputs for this bank
+  for(int i = 0; i < NUM_BUTTONS; i++) {
+    html += "<div class=\"control-group\">";
+    html += "<label>Button " + String(i + 1) + ":</label>";
+    html += "<input type=\"number\" name=\"btn" + String(i) + "\" value=\"" + String(bank_button_notes[bank][i]) + "\" min=\"0\" max=\"127\">";
+    
+    if(i == bankButton) {
+      html += "<span style=\"margin-left: 10px; color: #ff9800; font-weight: bold;\">★ Bank Button</span>";
+    }
+    html += "</div>";
+  }
+  
+  html += R"(
+            </div>
+            
+            <div class="section">
+                <h2>Potentiometer Configuration</h2>
+)";
+
+  // Add pot inputs for this bank
+  for(int i = 0; i < NUM_POTS; i++) {
+    html += "<div class=\"control-group\">";
+    html += "<label>Pot " + String(i + 1) + ":</label>";
+    html += "<select name=\"pottype" + String(i) + "\" style=\"width: 120px; margin-right: 10px;\">";
+    html += "<option value=\"0\"" + String(bank_pot_types[bank][i] == 0 ? " selected" : "") + ">CC Control</option>";
+    html += "<option value=\"1\"" + String(bank_pot_types[bank][i] == 1 ? " selected" : "") + ">Pitch Bend</option>";
+    html += "</select>";
+    html += "<input type=\"number\" name=\"pot" + String(i) + "\" value=\"" + String(bank_pot_cc_numbers[bank][i]) + "\" min=\"0\" max=\"127\">";
+    html += "</div>";
+  }
+  
+  html += R"(
+            </div>
+            
+            <div style="text-align: center; margin: 20px 0;">
+                <button type="submit" class="button">Save Bank Configuration</button>
+                <button type="button" class="button" onclick="location.href='/'">← Back to Main Config</button>
+            </div>
+        </form>
+    </div>
+</body>
+</html>
+)";
+
+  webServer.send(200, "text/html", html);
+}
+
+// Handle saving bank configuration
+void handleSaveBank() {
+  if(!webServer.hasArg("bank")) {
+    webServer.send(400, "text/plain", "Bank parameter missing");
+    return;
+  }
+  
+  int bank = webServer.arg("bank").toInt();
+  if(bank < 0 || bank >= NUM_BANKS) {
+    webServer.send(400, "text/plain", "Invalid bank number");
+    return;
+  }
+  
+  Serial.print("Saving configuration for bank ");
+  Serial.println(bank + 1);
+  
+  // Parse button notes for this bank
+  for(int i = 0; i < NUM_BUTTONS; i++) {
+    String paramName = "btn" + String(i);
+    if(webServer.hasArg(paramName)) {
+      int note = webServer.arg(paramName).toInt();
+      if(note >= 0 && note <= 127) {
+        bank_button_notes[bank][i] = note;
+      }
+    }
+  }
+  
+  // Parse pot types and CC numbers for this bank
+  for(int i = 0; i < NUM_POTS; i++) {
+    String typeParam = "pottype" + String(i);
+    if(webServer.hasArg(typeParam)) {
+      int type = webServer.arg(typeParam).toInt();
+      if(type == 0 || type == 1) {
+        bank_pot_types[bank][i] = type;
+      }
+    }
+    
+    String ccParam = "pot" + String(i);
+    if(webServer.hasArg(ccParam)) {
+      int cc = webServer.arg(ccParam).toInt();
+      if(cc >= 0 && cc <= 127) {
+        bank_pot_cc_numbers[bank][i] = cc;
+      }
+    }
+  }
+  
+  // Save to EEPROM
+  saveConfigToEEPROM();
+  
+  // If this is the current bank, reload the controls
+  if(bank == currentBank && bankingEnabled) {
+    switchToBank(bank);
+  }
+  
+  String html = R"(
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Bank Saved</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="refresh" content="2;url=/">
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f0f0f0; text-align: center; }
+        .container { max-width: 600px; margin: 0 auto; background: white; padding: 40px; border-radius: 10px; }
+        .success { background: #d4edda; color: #155724; padding: 20px; border-radius: 5px; margin: 20px 0; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Bank )" + String(bank + 1) + R"( Saved!</h1>
+        <div class="success">
+            Bank configuration has been updated successfully!
+        </div>
+        <p>Redirecting back to main configuration...</p>
+    </div>
+</body>
+</html>
+)";
+
+  webServer.send(200, "text/html", html);
+}
+#endif
+
 void initializeWebServer() {
   webServer.on("/", handleRoot);
   webServer.on("/save", HTTP_POST, handleSave);
   webServer.on("/reset", handleReset);
+  
+  #if BANK_ENABLED
+  webServer.on("/bank", handleBank);
+  webServer.on("/saveBank", HTTP_POST, handleSaveBank);
+  #endif
   
   webServer.begin();
   Serial.println("Web server started on port " + String(WEB_SERVER_PORT));
@@ -758,6 +1120,24 @@ void initializeMIDIControls() {
   Serial.println("Initializing MIDI controls...");
   
   #if WEB_CONFIG_ENABLED
+  
+  #if BANK_ENABLED
+  // If banking is enabled, load current bank data into runtime arrays
+  if(bankingEnabled) {
+    for(int i = 0; i < NUM_BUTTONS; i++) {
+      // Skip bank button - it keeps its original function
+      if(i != bankButton) {
+        runtime_button_notes[i] = bank_button_notes[currentBank][i];
+      }
+    }
+    
+    for(int i = 0; i < NUM_POTS; i++) {
+      runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
+      runtime_pot_types[i] = bank_pot_types[currentBank][i];
+    }
+  }
+  #endif
+  
   // Use runtime settings if web config is enabled
   for(int i = 0; i < NUM_BUTTONS; i++) {
     buttons[i] = new NoteButton(
@@ -814,6 +1194,76 @@ void initializeMIDIControls() {
   Serial.println("MIDI controls initialized successfully!");
 }
 
+#if BANK_ENABLED && WEB_CONFIG_ENABLED
+// Switch to a specific bank
+void switchToBank(int newBank) {
+  if(newBank < 0 || newBank >= NUM_BANKS || newBank == currentBank) {
+    return;
+  }
+  
+  Serial.print("Switching from bank ");
+  Serial.print(currentBank + 1);
+  Serial.print(" to bank ");
+  Serial.println(newBank + 1);
+  
+  currentBank = newBank;
+  
+  // Copy bank data to runtime arrays
+  for(int i = 0; i < NUM_BUTTONS; i++) {
+    // Skip the bank button itself
+    if(i != bankButton) {
+      runtime_button_notes[i] = bank_button_notes[currentBank][i];
+    }
+  }
+  
+  for(int i = 0; i < NUM_POTS; i++) {
+    runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
+    runtime_pot_types[i] = bank_pot_types[currentBank][i];
+  }
+  
+  // Reinitialize MIDI controls with new bank settings
+  reinitializeMIDIControls();
+  
+  // Visual feedback: flash LED indicating bank number
+  for(int flash = 0; flash < newBank + 1; flash++) {
+    for(int i = 0; i < NUM_LEDS; i++) {
+      leds[i] = CRGB::Green;
+    }
+    FastLED.show();
+    delay(150);
+    
+    for(int i = 0; i < NUM_LEDS; i++) {
+      leds[i] = runtime_led_color_off;
+    }
+    FastLED.show();
+    delay(150);
+  }
+  
+  // Save current bank to EEPROM
+  EEPROM.put(CURRENT_BANK_ADDR, currentBank);
+  EEPROM.commit();
+}
+
+// Check if bank button was pressed
+void checkBankSwitch() {
+  if(!bankingEnabled || bankButton < 0 || bankButton >= NUM_BUTTONS) {
+    return;
+  }
+  
+  // Check for button press with debounce
+  if(buttons[bankButton]->getButtonState() == Button::Pressed) {
+    unsigned long now = millis();
+    if(now - lastBankChange > BANK_DEBOUNCE) {
+      lastBankChange = now;
+      
+      // Cycle to next bank
+      int nextBank = (currentBank + 1) % NUM_BANKS;
+      switchToBank(nextBank);
+    }
+  }
+}
+#endif
+
 void loop() {
   #if OTA_ENABLED
   // Check for WiFi enable sequence during boot window
@@ -834,6 +1284,11 @@ void loop() {
   if (otaInProgress) {
     return;
   }
+  #endif
+  
+  #if BANK_ENABLED && WEB_CONFIG_ENABLED
+  // Check for bank switching
+  checkBankSwitch();
   #endif
   
   Control_Surface.loop(); 
