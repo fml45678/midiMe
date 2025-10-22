@@ -61,6 +61,14 @@ PBPotentiometer* pbPotentiometers[NUM_POTS];
 bool wifiConnected = false;
 bool otaInProgress = false;
 unsigned long wifiConnectStart = 0;
+bool wifiEnabled = false;
+bool wifiSetupComplete = false;
+unsigned long bootTime = 0;
+const unsigned long WIFI_ENABLE_WINDOW = 5000; // 5 seconds
+
+// Button sequence to enable WiFi: Press buttons 1, 2, and 3 simultaneously
+const int WIFI_ENABLE_BUTTONS[] = {0, 1, 2}; // Button indices (0-based)
+const int WIFI_ENABLE_BUTTON_COUNT = 3;
 #endif
 
 #if OTA_ENABLED
@@ -212,6 +220,8 @@ void initializeOTA() {
 #endif
 
 void setup() {
+  bootTime = millis();
+  
   #if WEB_CONFIG_ENABLED
   EEPROM.begin(EEPROM_SIZE);
   loadConfigFromEEPROM();
@@ -244,18 +254,82 @@ void setup() {
   FastLED.show();
   
   #if OTA_ENABLED
-  // Initialize WiFi and OTA
-  initializeWiFi();
-  if (wifiConnected) {
-    initializeOTA();
+  // Flash LEDs yellow to indicate WiFi enable window is active (5 seconds)
+  for(int flash = 0; flash < 2; flash++) {
+    for(int i = 0; i < NUM_LEDS; i++) {
+      leds[i] = CRGB::Yellow;
+    }
+    FastLED.show();
+    delay(150);
     
-    #if WEB_CONFIG_ENABLED
-    initializeWebServer();
-    #endif
+    for(int i = 0; i < NUM_LEDS; i++) {
+      leds[i] = runtime_led_color_off;
+    }
+    FastLED.show();
+    delay(150);
   }
+  
+  Serial.println("Press buttons 1+2+3 together within 5 seconds to enable WiFi");
   #endif
+  
   Serial.println("Setup complete!");
 }
+
+#if OTA_ENABLED
+void checkWiFiEnableSequence() {
+  // Check if we're still in the WiFi enable window
+  if(millis() - bootTime > WIFI_ENABLE_WINDOW) {
+    if(!wifiSetupComplete) {
+      wifiSetupComplete = true;
+      Serial.println("WiFi enable window closed");
+    }
+    return;
+  }
+  
+  // Check if all required buttons are pressed
+  bool allPressed = true;
+  for(int i = 0; i < WIFI_ENABLE_BUTTON_COUNT; i++) {
+    int buttonIndex = WIFI_ENABLE_BUTTONS[i];
+    if(buttons[buttonIndex]->getButtonState() != Button::Pressed) {
+      allPressed = false;
+      break;
+    }
+  }
+  
+  // If sequence detected and WiFi not already enabled
+  if(allPressed && !wifiEnabled) {
+    wifiEnabled = true;
+    wifiSetupComplete = true;
+    
+    Serial.println("WiFi enable sequence detected!");
+    
+    // Flash LEDs cyan to indicate WiFi enabling
+    for(int flash = 0; flash < 3; flash++) {
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = CRGB::Cyan;
+      }
+      FastLED.show();
+      delay(200);
+      
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = runtime_led_color_off;
+      }
+      FastLED.show();
+      delay(200);
+    }
+    
+    // Initialize WiFi and OTA
+    initializeWiFi();
+    if (wifiConnected) {
+      initializeOTA();
+      
+      #if WEB_CONFIG_ENABLED
+      initializeWebServer();
+      #endif
+    }
+  }
+}
+#endif
 
 #if WEB_CONFIG_ENABLED
 WebServer webServer(WEB_SERVER_PORT);
@@ -742,8 +816,13 @@ void initializeMIDIControls() {
 
 void loop() {
   #if OTA_ENABLED
-  // Handle OTA updates (this must be called frequently)
-  if (wifiConnected) {
+  // Check for WiFi enable sequence during boot window
+  if(!wifiSetupComplete) {
+    checkWiFiEnableSequence();
+  }
+  
+  // Handle OTA updates only if WiFi is enabled
+  if (wifiEnabled && wifiConnected) {
     ArduinoOTA.handle();
     
     #if WEB_CONFIG_ENABLED
