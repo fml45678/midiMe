@@ -10,20 +10,22 @@
 #include <FastLED.h>
 #include <Control_Surface.h>  // Include the Control Surface library
 #include "config.h"           // User configuration - EDIT THIS FILE TO CUSTOMIZE
-
 #if OTA_ENABLED
 #include <WiFi.h>
 #include <ArduinoOTA.h>
+#include <ESPmDNS.h>
 #endif
 
 #if WEB_CONFIG_ENABLED
 #include <WebServer.h>
 #include <EEPROM.h>
+#include <DNSServer.h>
 #endif
 
 // Forward declarations
 void initializeMIDIControls();
 #if WEB_CONFIG_ENABLED
+void applyPotCalibration();
 void reinitializeMIDIControls();
 void initializeWebServer();
 #endif
@@ -42,8 +44,13 @@ void switchToBank(int newBank);
 #define BANK_ENABLED_ADDR (LED_COLOR_OFF_ADDR + sizeof(uint32_t))
 #define BANK_BUTTON_ADDR (BANK_ENABLED_ADDR + sizeof(int))
 #define CURRENT_BANK_ADDR (BANK_BUTTON_ADDR + sizeof(int))
+#define POT_CALIBRATION_ADDR (CURRENT_BANK_ADDR + sizeof(int))
+#define WIFI_CREDENTIALS_ADDR (POT_CALIBRATION_ADDR + NUM_POTS * sizeof(PotCalibration))
+// WiFi SSID and Password storage (64 bytes each)
+#define WIFI_SSID_ADDR WIFI_CREDENTIALS_ADDR
+#define WIFI_PASSWORD_ADDR (WIFI_SSID_ADDR + 64)
 // Bank data starts here - each bank stores button notes and pot CC numbers
-#define BANK_DATA_ADDR (CURRENT_BANK_ADDR + sizeof(int))
+#define BANK_DATA_ADDR (WIFI_PASSWORD_ADDR + 64)
 // Each bank uses: NUM_BUTTONS * sizeof(int) + NUM_POTS * sizeof(int) + NUM_POTS * sizeof(int)
 #define BANK_SIZE ((NUM_BUTTONS + NUM_POTS + NUM_POTS) * sizeof(int))
 
@@ -66,6 +73,19 @@ NoteButton* buttons[NUM_BUTTONS];
 CCPotentiometer* ccPotentiometers[NUM_POTS];
 PBPotentiometer* pbPotentiometers[NUM_POTS];
 
+// Potentiometer calibration values (min, center, max for each pot)
+struct PotCalibration {
+  int minVal;
+  int centerVal;
+  int maxVal;
+};
+PotCalibration potCalibration[NUM_POTS];
+
+#if WEB_CONFIG_ENABLED
+// Runtime configuration arrays (declared early for use in calibration functions)
+extern int runtime_pot_types[NUM_POTS];
+#endif
+
 // Bank switching variables
 #if BANK_ENABLED && WEB_CONFIG_ENABLED
 int currentBank = 0;              // Current active bank (0-based)
@@ -84,6 +104,9 @@ bool wifiEnabled = false;
 bool wifiSetupComplete = false;
 unsigned long bootTime = 0;
 const unsigned long WIFI_ENABLE_WINDOW = 5000; // 5 seconds
+bool apMode = false;  // Access Point mode for WiFi setup
+String savedSSID = "";
+String savedPassword = "";
 
 // Button sequence to enable WiFi: Hold button for 3 seconds during boot
 const int WIFI_ENABLE_BUTTONS[] = {0}; // Button index (0-based)
@@ -91,112 +114,174 @@ const int WIFI_ENABLE_BUTTON_COUNT = 1;
 const unsigned long WIFI_ENABLE_HOLD_TIME = 3000; // 3 seconds
 #endif
 
-#if OTA_ENABLED
-// Initialize WiFi connection
-void initializeWiFi() {
-  Serial.print("Connecting to WiFi: ");
-  Serial.println(WIFI_SSID);
+#if WEB_CONFIG_ENABLED
+DNSServer dnsServer;
+const byte DNS_PORT = 53;
+#endif
+
+#if OTA_ENABLED || WEB_CONFIG_ENABLED
+// Load WiFi credentials from EEPROM
+void loadWiFiCredentials() {
+  char ssidBuf[64] = {0};
+  char passBuf[64] = {0};
   
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  
-  wifiConnectStart = millis();
-  
-  // Show connecting status with blinking LED
-  while (WiFi.status() != WL_CONNECTED && (millis() - wifiConnectStart < (WIFI_TIMEOUT_SECONDS * 1000))) {
-    // Blink LEDs while connecting
-    #if USE_TRADITIONAL_LEDS
-    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-      digitalWrite(LED_PINS[i], HIGH);
-    }
-    #endif
-    #if NUM_LEDS > 0
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = CRGB::Blue;
-    }
-    FastLED.show();
-    #endif
-    delay(250);
-    
-    #if USE_TRADITIONAL_LEDS
-    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-      digitalWrite(LED_PINS[i], LOW);
-    }
-    #endif
-    #if NUM_LEDS > 0
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = LED_COLOR_OFF;
-    }
-    FastLED.show();
-    #endif
-    delay(250);
-    
-    Serial.print(".");
+  for(int i = 0; i < 63; i++) {
+    ssidBuf[i] = EEPROM.read(WIFI_SSID_ADDR + i);
+    if(ssidBuf[i] == 0) break;
+  }
+  for(int i = 0; i < 63; i++) {
+    passBuf[i] = EEPROM.read(WIFI_PASSWORD_ADDR + i);
+    if(passBuf[i] == 0) break;
   }
   
-  if (WiFi.status() == WL_CONNECTED) {
-    wifiConnected = true;
-    Serial.println();
-    Serial.print("WiFi connected! IP address: ");
-    Serial.println(WiFi.localIP());
+  savedSSID = String(ssidBuf);
+  savedPassword = String(passBuf);
+  
+  // Check if valid (not empty and not all 0xFF)
+  if(savedSSID.length() == 0 || savedSSID[0] == (char)0xFF) {
+    savedSSID = "";
+    savedPassword = "";
+  }
+}
+
+// Save WiFi credentials to EEPROM
+void saveWiFiCredentials(String ssid, String password) {
+  // Clear existing data
+  for(int i = 0; i < 64; i++) {
+    EEPROM.write(WIFI_SSID_ADDR + i, 0);
+    EEPROM.write(WIFI_PASSWORD_ADDR + i, 0);
+  }
+  
+  // Write new data
+  for(unsigned int i = 0; i < ssid.length() && i < 63; i++) {
+    EEPROM.write(WIFI_SSID_ADDR + i, ssid[i]);
+  }
+  for(unsigned int i = 0; i < password.length() && i < 63; i++) {
+    EEPROM.write(WIFI_PASSWORD_ADDR + i, password[i]);
+  }
+  
+  EEPROM.commit();
+  savedSSID = ssid;
+  savedPassword = password;
+}
+#endif
+
+#if OTA_ENABLED
+// Initialize WiFi connection (try saved credentials first, then AP mode)
+void initializeWiFi() {
+  // Try saved credentials first
+  if(savedSSID.length() > 0) {
+    Serial.print("Connecting to WiFi: ");
+    Serial.println(savedSSID);
     
-    // Show success with LEDs
-    #if USE_TRADITIONAL_LEDS
-    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-      digitalWrite(LED_PINS[i], HIGH);
-    }
-    #endif
-    #if NUM_LEDS > 0
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = CRGB::Green;
-    }
-    FastLED.show();
-    #endif
-    delay(1000);
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(savedSSID.c_str(), savedPassword.c_str());
     
-    #if USE_TRADITIONAL_LEDS
-    for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-      digitalWrite(LED_PINS[i], LOW);
-    }
-    #endif
-    #if NUM_LEDS > 0
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = LED_COLOR_OFF;
-    }
-    FastLED.show();
-    #endif
-  } else {
-    Serial.println();
-    Serial.println("WiFi connection failed - continuing without OTA");
-    wifiConnected = false;
+    wifiConnectStart = millis();
     
-    // Show failure with LEDs (rapid blinking)
-    #if USE_TRADITIONAL_LEDS
-    for(int flash = 0; flash < 5; flash++) {
+    // Show connecting status with blinking LED
+    while (WiFi.status() != WL_CONNECTED && (millis() - wifiConnectStart < (WIFI_TIMEOUT_SECONDS * 1000))) {
+      // Blink LEDs while connecting
+      #if USE_TRADITIONAL_LEDS
       for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
         digitalWrite(LED_PINS[i], HIGH);
       }
-      delay(100);
+      #endif
+      #if NUM_LEDS > 0
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = CRGB::Blue;
+      }
+      FastLED.show();
+      #endif
+      delay(250);
+      
+      #if USE_TRADITIONAL_LEDS
       for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
         digitalWrite(LED_PINS[i], LOW);
       }
-      delay(100);
+      #endif
+      #if NUM_LEDS > 0
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = LED_COLOR_OFF;
+      }
+      FastLED.show();
+      #endif
+      delay(250);
+      
+      Serial.print(".");
     }
-    #endif
-    #if NUM_LEDS > 0
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = CRGB::Red;
-    }
-    FastLED.show();
-    delay(1000);
     
-    // Clear LEDs
-    for(int i = 0; i < NUM_LEDS; i++) {
-      leds[i] = LED_COLOR_OFF;
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiConnected = true;
+      Serial.println();
+      Serial.print("WiFi connected! IP: ");
+      Serial.println(WiFi.localIP());
+      
+      // Start mDNS
+      if(MDNS.begin(OTA_HOSTNAME)) {
+        Serial.print("Access web config at: http://");
+        Serial.print(OTA_HOSTNAME);
+        Serial.println(".local");
+        MDNS.addService("http", "tcp", WEB_SERVER_PORT);
+      }
+      
+      // Show success with LEDs
+      #if USE_TRADITIONAL_LEDS
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], HIGH);
+      }
+      #endif
+      #if NUM_LEDS > 0
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = CRGB::Green;
+      }
+      FastLED.show();
+      #endif
+      delay(1000);
+      
+      #if USE_TRADITIONAL_LEDS
+      for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+        digitalWrite(LED_PINS[i], LOW);
+      }
+      #endif
+      #if NUM_LEDS > 0
+      for(int i = 0; i < NUM_LEDS; i++) {
+        leds[i] = LED_COLOR_OFF;
+      }
+      FastLED.show();
+      #endif
+      return;
+    } else {
+      Serial.println();
+      Serial.println("WiFi connection failed - starting AP mode");
     }
-    FastLED.show();
-    #endif
+  } else {
+    Serial.println("No WiFi credentials saved - starting AP mode");
   }
+  
+  // Start AP mode for configuration
+  apMode = true;
+  String apSSID = String(OTA_HOSTNAME) + "_Setup";
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(apSSID.c_str());
+  
+  IPAddress IP = WiFi.softAPIP();
+  Serial.print("AP Mode started: ");
+  Serial.println(apSSID);
+  Serial.print("AP IP address: ");
+  Serial.println(IP);
+  Serial.println("Connect to this network and go to http://192.168.4.1");
+  
+  // Start DNS server for captive portal
+  dnsServer.start(DNS_PORT, "*", IP);
+  
+  // Show AP mode with pulsing LED
+  #if NUM_LEDS > 0
+  for(int i = 0; i < NUM_LEDS; i++) {
+    leds[i] = CRGB::Purple;
+  }
+  FastLED.show();
+  #endif
 }
 
 // Initialize OTA updates
@@ -316,147 +401,104 @@ void initializeOTA() {
   Serial.print("IP address: ");
   Serial.println(WiFi.localIP());
 }
-#endif
-
-void setup() {
-  bootTime = millis();
-  
-  #if WEB_CONFIG_ENABLED
-  EEPROM.begin(EEPROM_SIZE);
-  loadConfigFromEEPROM();
-  #endif
-  
-  initializeMIDIControls();
-  
-  Control_Surface | pipes | midi;
-  Control_Surface | pipes | bmidi;
-  Control_Surface | pipes | serialmidi;
-  
-  RelativeCCSender::setMode(relativeCCmode::REAPER_RELATIVE_1);
-  
-  // Initialize Control Surface FIRST
-  Control_Surface.begin();
-  
-  // Long delay for USB enumeration
-  delay(1000);
-  
-  // Configure Serial1 for MIDI
-  Serial1.begin(MIDI_BAUD_RATE, SERIAL_8N1, SERIAL_MIDI_RX, SERIAL_MIDI_TX);
-  
-  // Initialize LED pins
-  #if USE_TRADITIONAL_LEDS
-  for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-    pinMode(LED_PINS[i], OUTPUT);
-    digitalWrite(LED_PINS[i], LOW); // Start with LEDs off
-  }
-  #endif
-  
-  // Initialize addressable LED strip (always initialize if NUM_LEDS > 0)
-  #if NUM_LEDS > 0
-  FastLED.addLeds<WS2812B, LED_DATA_PIN, GRB>(leds, NUM_LEDS);
-  
-  // Clear all LEDs
-  for(int i = 0; i < NUM_LEDS; i++) {
-    leds[i] = runtime_led_color_off;
-  }
-  FastLED.show();
-  #endif
-  
-  #if OTA_ENABLED
-  // Auto-enable WiFi at startup
-  wifiEnabled = true;
-  wifiSetupComplete = true;
-  
-  Serial.println("Auto-starting WiFi connection...");
-  
-  // Initialize WiFi and OTA immediately
-  initializeWiFi();
-  if (wifiConnected) {
-    initializeOTA();
-    
-    #if WEB_CONFIG_ENABLED
-    initializeWebServer();
-    #endif
-  }
-  #endif
-  
-  Serial.println("Setup complete!");
-}
-
-#if OTA_ENABLED
-void checkWiFiEnableSequence() {
-  // Check if we're still in the WiFi enable window
-  if(millis() - bootTime > WIFI_ENABLE_WINDOW) {
-    if(!wifiSetupComplete) {
-      wifiSetupComplete = true;
-      Serial.println("WiFi enable window closed");
-    }
-    return;
-  }
-  
-  // Check if button is held down
-  static unsigned long buttonPressStart = 0;
-  static bool buttonWasPressed = false;
-  
-  bool buttonPressed = (buttons[0]->getButtonState() == Button::Pressed);
-  
-  if(buttonPressed && !buttonWasPressed) {
-    // Button just pressed
-    buttonPressStart = millis();
-    buttonWasPressed = true;
-  } else if(!buttonPressed && buttonWasPressed) {
-    // Button just released
-    buttonWasPressed = false;
-  } else if(buttonPressed && buttonWasPressed) {
-    // Button is being held
-    if(millis() - buttonPressStart >= WIFI_ENABLE_HOLD_TIME && !wifiEnabled) {
-      wifiEnabled = true;
-      wifiSetupComplete = true;
-      
-      Serial.println("WiFi enable sequence detected (button held)!");
-      
-      // Flash LEDs to indicate WiFi enabling
-      for(int flash = 0; flash < 3; flash++) {
-        #if USE_TRADITIONAL_LEDS
-        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-          digitalWrite(LED_PINS[i], HIGH);
-        }
-        delay(200);
-        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-          digitalWrite(LED_PINS[i], LOW);
-        }
-        delay(200);
-        #else
-        for(int i = 0; i < NUM_LEDS; i++) {
-          leds[i] = CRGB::Cyan;
-        }
-        FastLED.show();
-        delay(200);
-        
-        for(int i = 0; i < NUM_LEDS; i++) {
-          leds[i] = runtime_led_color_off;
-        }
-        FastLED.show();
-        delay(200);
-        #endif
-      }
-      
-      // Initialize WiFi and OTA
-      initializeWiFi();
-      if (wifiConnected) {
-        initializeOTA();
-        
-        #if WEB_CONFIG_ENABLED
-        initializeWebServer();
-        #endif
-      }
-    }
-  }
-}
-#endif
+#endif  // OTA_ENABLED
 
 #if WEB_CONFIG_ENABLED
-WebServer webServer(WEB_SERVER_PORT);
+// Potentiometer Calibration Functions
+void savePotCalibration() {
+  for(int i = 0; i < NUM_POTS; i++) {
+    EEPROM.put(POT_CALIBRATION_ADDR + i * sizeof(PotCalibration), potCalibration[i]);
+  }
+  EEPROM.commit();
+}
+
+void loadPotCalibration() {
+  for(int i = 0; i < NUM_POTS; i++) {
+    EEPROM.get(POT_CALIBRATION_ADDR + i * sizeof(PotCalibration), potCalibration[i]);
+    // Validate calibration is reasonable (0-4095 for 12-bit ADC)
+    if(potCalibration[i].minVal < 0 || potCalibration[i].minVal > 4095 ||
+       potCalibration[i].centerVal < 0 || potCalibration[i].centerVal > 4095 ||
+       potCalibration[i].maxVal < 0 || potCalibration[i].maxVal > 4095 ||
+       potCalibration[i].minVal >= potCalibration[i].centerVal ||
+       potCalibration[i].centerVal >= potCalibration[i].maxVal) {
+      // Set to defaults if invalid
+      potCalibration[i].minVal = 0;
+      potCalibration[i].centerVal = 512;  // Maps to MIDI CC 64 in 10-bit range
+      potCalibration[i].maxVal = 1023;
+    }
+  }
+}
+
+// Mapping functions that remap pot readings to 10-bit range (0-1023)
+// Control Surface uses 10-bit internally, center = 512 for MIDI CC 64
+analog_t applyPotMapping0(analog_t raw) {
+  if(raw <= potCalibration[0].centerVal) {
+    // Lower half: map minVal->centerVal to 0->512
+    return map(raw, potCalibration[0].minVal, potCalibration[0].centerVal, 0, 512);
+  } else {
+    // Upper half: map centerVal->maxVal to 512->1023
+    return map(raw, potCalibration[0].centerVal, potCalibration[0].maxVal, 512, 1023);
+  }
+}
+
+analog_t applyPotMapping1(analog_t raw) {
+  if(raw <= potCalibration[1].centerVal) {
+    return map(raw, potCalibration[1].minVal, potCalibration[1].centerVal, 0, 512);
+  } else {
+    return map(raw, potCalibration[1].centerVal, potCalibration[1].maxVal, 512, 1023);
+  }
+}
+
+analog_t applyPotMapping2(analog_t raw) {
+  if(raw <= potCalibration[2].centerVal) {
+    return map(raw, potCalibration[2].minVal, potCalibration[2].centerVal, 0, 512);
+  } else {
+    return map(raw, potCalibration[2].centerVal, potCalibration[2].maxVal, 512, 1023);
+  }
+}
+
+analog_t applyPotMapping3(analog_t raw) {
+  if(raw <= potCalibration[3].centerVal) {
+    return map(raw, potCalibration[3].minVal, potCalibration[3].centerVal, 0, 512);
+  } else {
+    return map(raw, potCalibration[3].centerVal, potCalibration[3].maxVal, 512, 1023);
+  }
+}
+
+analog_t applyPotMapping4(analog_t raw) {
+  if(raw <= potCalibration[4].centerVal) {
+    return map(raw, potCalibration[4].minVal, potCalibration[4].centerVal, 0, 512);
+  } else {
+    return map(raw, potCalibration[4].centerVal, potCalibration[4].maxVal, 512, 1023);
+  }
+}
+
+analog_t applyPotMapping5(analog_t raw) {
+  if(raw <= potCalibration[5].centerVal) {
+    return map(raw, potCalibration[5].minVal, potCalibration[5].centerVal, 0, 512);
+  } else {
+    return map(raw, potCalibration[5].centerVal, potCalibration[5].maxVal, 512, 1023);
+  }
+}
+
+void applyPotCalibration() {
+  // Apply mapping function to potentiometers (both CC and pitch bend)
+  MappingFunction mapFuncs[] = {
+    applyPotMapping0, applyPotMapping1, applyPotMapping2,
+    applyPotMapping3, applyPotMapping4, applyPotMapping5
+  };
+  
+  for(int i = 0; i < NUM_POTS && i < 6; i++) {
+    // Apply to CC pots
+    if(ccPotentiometers[i] != nullptr) {
+      ccPotentiometers[i]->map(mapFuncs[i]);
+    }
+    // Apply to PB pots
+    if(pbPotentiometers[i] != nullptr) {
+      pbPotentiometers[i]->map(mapFuncs[i]);
+    }
+  }
+}
 
 // Runtime configuration arrays (will be loaded from EEPROM)
 int runtime_button_notes[NUM_BUTTONS];
@@ -584,6 +626,160 @@ void loadConfigFromEEPROM() {
   
   Serial.println("Configuration loaded from EEPROM");
 }
+#endif  // WEB_CONFIG_ENABLED
+
+void setup() {
+  bootTime = millis();
+  
+  #if WEB_CONFIG_ENABLED
+  EEPROM.begin(EEPROM_SIZE);
+  loadConfigFromEEPROM();
+  loadPotCalibration(); // Load saved pot calibration
+  loadWiFiCredentials(); // Load saved WiFi credentials
+  #endif
+  
+  initializeMIDIControls();
+  
+  Control_Surface | pipes | midi;
+  Control_Surface | pipes | bmidi;
+  Control_Surface | pipes | serialmidi;
+  
+  RelativeCCSender::setMode(relativeCCmode::REAPER_RELATIVE_1);
+  
+  // Initialize Control Surface FIRST
+  Control_Surface.begin();
+  
+  #if WEB_CONFIG_ENABLED
+  // Apply saved pot calibration mapping
+  applyPotCalibration();
+  #endif
+  
+  // Long delay for USB enumeration
+  delay(1000);
+  
+  // Configure Serial1 for MIDI
+  // Serial1.begin(MIDI_BAUD_RATE, SERIAL_8N1, SERIAL_MIDI_RX, SERIAL_MIDI_TX);
+  
+  // Initialize LED pins
+  #if USE_TRADITIONAL_LEDS
+  for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+    pinMode(LED_PINS[i], OUTPUT);
+    digitalWrite(LED_PINS[i], LOW); // Start with LEDs off
+  }
+  #endif
+  
+  // Initialize addressable LED strip (always initialize if NUM_LEDS > 0)
+  #if NUM_LEDS > 0
+  FastLED.addLeds<WS2812B, LED_DATA_PIN, GRB>(leds, NUM_LEDS);
+  
+  // Clear all LEDs
+  for(int i = 0; i < NUM_LEDS; i++) {
+    leds[i] = runtime_led_color_off;
+  }
+  FastLED.show();
+  #endif
+  
+  #if OTA_ENABLED
+  // Auto-enable WiFi at startup
+  wifiEnabled = true;
+  wifiSetupComplete = true;
+  
+  Serial.println("Auto-starting WiFi connection...");
+  
+  // Initialize WiFi and OTA immediately
+  initializeWiFi();
+  if (wifiConnected) {
+    initializeOTA();
+  }
+  
+  // Initialize web server for both normal WiFi and AP mode
+  #if WEB_CONFIG_ENABLED
+  if (wifiConnected || apMode) {
+    initializeWebServer();
+  }
+  #endif
+  #endif
+  
+  Serial.println("Setup complete!");
+}
+
+#if OTA_ENABLED
+void checkWiFiEnableSequence() {
+  // Check if we're still in the WiFi enable window
+  if(millis() - bootTime > WIFI_ENABLE_WINDOW) {
+    if(!wifiSetupComplete) {
+      wifiSetupComplete = true;
+      Serial.println("WiFi enable window closed");
+    }
+    return;
+  }
+  
+  // Check if button is held down
+  static unsigned long buttonPressStart = 0;
+  static bool buttonWasPressed = false;
+  
+  bool buttonPressed = (buttons[0]->getButtonState() == Button::Pressed);
+  
+  if(buttonPressed && !buttonWasPressed) {
+    // Button just pressed
+    buttonPressStart = millis();
+    buttonWasPressed = true;
+  } else if(!buttonPressed && buttonWasPressed) {
+    // Button just released
+    buttonWasPressed = false;
+  } else if(buttonPressed && buttonWasPressed) {
+    // Button is being held
+    if(millis() - buttonPressStart >= WIFI_ENABLE_HOLD_TIME && !wifiEnabled) {
+      wifiEnabled = true;
+      wifiSetupComplete = true;
+      
+      Serial.println("WiFi enable sequence detected (button held)!");
+      
+      // Flash LEDs to indicate WiFi enabling
+      for(int flash = 0; flash < 3; flash++) {
+        #if USE_TRADITIONAL_LEDS
+        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+          digitalWrite(LED_PINS[i], HIGH);
+        }
+        delay(200);
+        for(int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
+          digitalWrite(LED_PINS[i], LOW);
+        }
+        delay(200);
+        #else
+        for(int i = 0; i < NUM_LEDS; i++) {
+          leds[i] = CRGB::Cyan;
+        }
+        FastLED.show();
+        delay(200);
+        
+        for(int i = 0; i < NUM_LEDS; i++) {
+          leds[i] = runtime_led_color_off;
+        }
+        FastLED.show();
+        delay(200);
+        #endif
+      }
+      
+      // Initialize WiFi and OTA
+      initializeWiFi();
+      if (wifiConnected) {
+        initializeOTA();
+      }
+      
+      // Initialize web server for both normal WiFi and AP mode
+      #if WEB_CONFIG_ENABLED
+      if (wifiConnected || apMode) {
+        initializeWebServer();
+      }
+      #endif
+    }
+  }
+}
+#endif
+
+#if WEB_CONFIG_ENABLED
+WebServer webServer(WEB_SERVER_PORT);
 
 // Save configuration to EEPROM
 void saveConfigToEEPROM() {
@@ -643,6 +839,74 @@ void saveConfigToEEPROM() {
   Serial.println("Configuration saved to EEPROM");
 }
 
+// WiFi Setup Handler
+void handleWiFiSetup() {
+  if(webServer.method() == HTTP_POST) {
+    // Save new WiFi credentials
+    String ssid = webServer.arg("ssid");
+    String password = webServer.arg("password");
+    
+    if(ssid.length() > 0) {
+      saveWiFiCredentials(ssid, password);
+      
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<style>body{font-family:Arial;margin:20px;text-align:center;} ";
+      html += ".success{background:#d4edda;padding:20px;border-radius:5px;color:#155724;margin:20px auto;max-width:600px;}</style>";
+      html += "</head><body><div class='success'>";
+      html += "<h2>✓ WiFi Credentials Saved!</h2>";
+      html += "<p>Device will now restart and connect to: <strong>" + ssid + "</strong></p>";
+      html += "<p>After restart, access the configurator at:</p>";
+      html += "<p><strong>http://" + String(OTA_HOSTNAME) + ".local</strong></p>";
+      html += "<p>or find the IP address in your router's device list</p>";
+      html += "</div></body></html>";
+      webServer.send(200, "text/html", html);
+      
+      delay(2000);
+      ESP.restart();
+    }
+  }
+  
+  // Show WiFi setup page
+  String html = "<!DOCTYPE html><html><head>";
+  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+  html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;background:white;padding:30px;border-radius:10px;box-shadow:0 2px 10px rgba(0,0,0,0.1);} ";
+  html += "h1{color:#333;text-align:center;} .info{background:#e7f3ff;padding:15px;border-radius:5px;margin:20px 0;} ";
+  html += "label{display:block;margin:15px 0 5px;font-weight:bold;} input{width:100%;padding:10px;border:1px solid #ddd;border-radius:5px;box-sizing:border-box;font-size:16px;} ";
+  html += "button{background:#28a745;color:white;padding:12px 30px;border:none;border-radius:5px;cursor:pointer;font-size:16px;width:100%;margin-top:20px;} ";
+  html += "button:hover{background:#218838;} .network{background:#f8f9fa;padding:10px;margin:5px 0;border-radius:5px;cursor:pointer;border:2px solid #ddd;} ";
+  html += ".network:hover{border-color:#007bff;background:#e7f3ff;}</style>";
+  html += "<script>function selectNetwork(ssid){document.getElementById('ssid').value=ssid;document.getElementById('password').focus();}</script>";
+  html += "</head><body><div class='container'>";
+  html += "<h1>🌐 WiFi Setup</h1>";
+  html += "<div class='info'><strong>First Time Setup</strong><br>Select your WiFi network and enter the password.</div>";
+  
+  // Scan for networks
+  html += "<h3>Available Networks:</h3>";
+  int n = WiFi.scanNetworks();
+  if(n > 0) {
+    for(int i = 0; i < n && i < 10; i++) {
+      String ssid = WiFi.SSID(i);
+      int rssi = WiFi.RSSI(i);
+      String security = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN) ? "🔓" : "🔒";
+      html += "<div class='network' onclick='selectNetwork(\"" + ssid + "\")'>";
+      html += security + " <strong>" + ssid + "</strong> (" + String(rssi) + " dBm)</div>";
+    }
+  } else {
+    html += "<p>No networks found. Make sure WiFi is enabled.</p>";
+  }
+  
+  html += "<form method='POST'>";
+  html += "<label>WiFi Network (SSID):</label>";
+  html += "<input type='text' name='ssid' id='ssid' placeholder='Enter network name' required>";
+  html += "<label>Password:</label>";
+  html += "<input type='password' name='password' id='password' placeholder='Enter password'>";
+  html += "<button type='submit'>Connect</button>";
+  html += "</form></div></body></html>";
+  
+  webServer.send(200, "text/html", html);
+}
+
 // Web server handlers
 void handleRoot() {
   String html = R"(
@@ -672,7 +936,10 @@ void handleRoot() {
         <h1>MIDI Controller Configuration</h1>
         
         <div class="status info">
-            <strong>Current IP:</strong> )" + WiFi.localIP().toString() + R"(
+            <strong>Access this page at:</strong> http://)" + String(OTA_HOSTNAME) + R"(.local<br>
+            <strong>IP Address:</strong> )" + WiFi.localIP().toString() + R"(<br>
+            <strong>WiFi Network:</strong> )" + savedSSID + R"(<br>
+            <button type="button" class="button" onclick="location.href='/wifisetup'" style="background:#007bff;margin-top:10px;">Change WiFi Network</button>
         </div>
         
         <form action="/save" method="POST">
@@ -822,6 +1089,7 @@ void handleRoot() {
             <div style="text-align: center; margin: 20px 0;">
                 <button type="submit" class="button">Save Configuration</button>
                 <button type="button" class="button" onclick="location.href='/reset'">Reset to Defaults</button>
+                <button type="button" class="button" onclick="location.href='/calibratePB'">Calibrate Potentiometers</button>
             </div>
         </form>
         
@@ -972,6 +1240,196 @@ void handleReset() {
   
   webServer.sendHeader("Location", "/");
   webServer.send(302, "text/plain", "");
+}
+
+void handleCalibratePB() {
+  if(webServer.method() == HTTP_GET) {
+    String potStr = webServer.arg("pot");
+    String step = webServer.arg("step");
+    
+    // Initial page: select which pot to calibrate
+    if(potStr == "") {
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
+      html += "h1{color:#333;} .pot-list{list-style:none;padding:0;} ";
+      html += ".pot-item{background:#f8f9fa;margin:10px 0;padding:15px;border-radius:5px;border-left:4px solid #007bff;} ";
+      html += "button{background:#28a745;color:white;padding:12px 24px;border:none;border-radius:5px;cursor:pointer;font-size:16px;margin:5px;} ";
+      html += "button:hover{background:#218838;} .back{background:#6c757d;} .back:hover{background:#5a6268;} ";
+      html += ".info{color:#666;font-size:14px;margin-top:5px;}</style>";
+      html += "</head><body><div class='container'>";
+      html += "<h1>Potentiometer Calibration</h1>";
+      html += "<p>Select a potentiometer to calibrate:</p>";
+      html += "<ul class='pot-list'>";
+      
+      for(int i = 0; i < NUM_POTS; i++) {
+        html += "<li class='pot-item'>";
+        html += "<strong>Potentiometer " + String(i) + "</strong>";
+        html += "<div class='info'>Pin: " + String(POT_PINS[i]);
+        html += " | Type: " + String(runtime_pot_types[i] == 0 ? "CC" : "Pitch Bend");
+        if(runtime_pot_types[i] == 0) {
+          html += " (CC#" + String(runtime_pot_cc_numbers[i]) + ")";
+        }
+        html += "<br>Current cal: Min=" + String(potCalibration[i].minVal);
+        html += " Center=" + String(potCalibration[i].centerVal);
+        html += " Max=" + String(potCalibration[i].maxVal) + "</div>";
+        html += "<button onclick='location.href=\"/calibratePB?pot=" + String(i) + "&step=1\"'>Calibrate</button>";
+        html += "</li>";
+      }
+      
+      html += "</ul>";
+      html += "<button class='back' onclick='location.href=\"/\"'>Back to Home</button>";
+      html += "</div></body></html>";
+      webServer.send(200, "text/html", html);
+      return;
+    }
+    
+    // Calibration steps for selected pot
+    int pot = potStr.toInt();
+    if(pot < 0 || pot >= NUM_POTS) {
+      webServer.send(400, "text/plain", "Invalid pot number");
+      return;
+    }
+    
+    if(step == "1") {
+      // Step 1: Minimum position
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
+      html += "h1{color:#333;} .instruction{background:#fff3cd;padding:20px;border-radius:5px;margin:20px 0;font-size:18px;} ";
+      html += "button{background:#28a745;color:white;padding:15px 30px;border:none;border-radius:5px;cursor:pointer;font-size:18px;margin:10px;} ";
+      html += "button:hover{background:#218838;} .back{background:#6c757d;} .back:hover{background:#5a6268;} ";
+      html += ".step{color:#007bff;font-weight:bold;} .pot-info{background:#e7f3ff;padding:10px;border-radius:5px;margin:10px 0;}</style>";
+      html += "</head><body><div class='container'>";
+      html += "<h1>Calibrate Pot " + String(pot) + "</h1>";
+      html += "<div class='pot-info'>Pin: " + String(POT_PINS[pot]) + " | ";
+      html += "Type: " + String(runtime_pot_types[pot] == 0 ? "CC" : "Pitch Bend");
+      if(runtime_pot_types[pot] == 0) {
+        html += " (CC#" + String(runtime_pot_cc_numbers[pot]) + ")";
+      }
+      html += "</div>";
+      html += "<div class='instruction'>";
+      html += "<p class='step'>STEP 1 of 3: MINIMUM Position</p>";
+      html += "<strong>Turn Pot " + String(pot) + " fully COUNTER-CLOCKWISE (minimum position)</strong><br><br>";
+      html += "This calibrates the lowest value.";
+      html += "</div>";
+      html += "<form method='POST' action='/calibratePB?pot=" + String(pot) + "&step=1'>";
+      html += "<button type='submit'>Capture Minimum</button><br>";
+      html += "<button type='button' class='back' onclick='location.href=\"/calibratePB\"'>Cancel</button>";
+      html += "</form></div></body></html>";
+      webServer.send(200, "text/html", html);
+    }
+    else if(step == "2") {
+      // Step 2: Center position
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
+      html += "h1{color:#333;} .instruction{background:#fff3cd;padding:20px;border-radius:5px;margin:20px 0;font-size:18px;} ";
+      html += "button{background:#28a745;color:white;padding:15px 30px;border:none;border-radius:5px;cursor:pointer;font-size:18px;margin:10px;} ";
+      html += "button:hover{background:#218838;} .step{color:#007bff;font-weight:bold;} .pot-info{background:#e7f3ff;padding:10px;border-radius:5px;margin:10px 0;}</style>";
+      html += "</head><body><div class='container'>";
+      html += "<h1>Calibrate Pot " + String(pot) + "</h1>";
+      html += "<div class='pot-info'>Minimum captured: " + String(potCalibration[pot].minVal) + "</div>";
+      html += "<div class='instruction'>";
+      html += "<p class='step'>STEP 2 of 3: CENTER Position</p>";
+      html += "<strong>Turn Pot " + String(pot) + " to its physical CENTER position</strong><br><br>";
+      html += "This calibrates the middle value.";
+      html += "</div>";
+      html += "<form method='POST' action='/calibratePB?pot=" + String(pot) + "&step=2'>";
+      html += "<button type='submit'>Capture Center</button>";
+      html += "</form></div></body></html>";
+      webServer.send(200, "text/html", html);
+    }
+    else if(step == "3") {
+      // Step 3: Maximum position
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
+      html += "h1{color:#333;} .instruction{background:#fff3cd;padding:20px;border-radius:5px;margin:20px 0;font-size:18px;} ";
+      html += "button{background:#28a745;color:white;padding:15px 30px;border:none;border-radius:5px;cursor:pointer;font-size:18px;margin:10px;} ";
+      html += "button:hover{background:#218838;} .step{color:#007bff;font-weight:bold;} .pot-info{background:#e7f3ff;padding:10px;border-radius:5px;margin:10px 0;}</style>";
+      html += "</head><body><div class='container'>";
+      html += "<h1>Calibrate Pot " + String(pot) + "</h1>";
+      html += "<div class='pot-info'>Min: " + String(potCalibration[pot].minVal);
+      html += " | Center: " + String(potCalibration[pot].centerVal) + "</div>";
+      html += "<div class='instruction'>";
+      html += "<p class='step'>STEP 3 of 3: MAXIMUM Position</p>";
+      html += "<strong>Turn Pot " + String(pot) + " fully CLOCKWISE (maximum position)</strong><br><br>";
+      html += "This calibrates the highest value.";
+      html += "</div>";
+      html += "<form method='POST' action='/calibratePB?pot=" + String(pot) + "&step=3'>";
+      html += "<button type='submit'>Finish Calibration</button>";
+      html += "</form></div></body></html>";
+      webServer.send(200, "text/html", html);
+    }
+  } 
+  else if(webServer.method() == HTTP_POST) {
+    String potStr = webServer.arg("pot");
+    String step = webServer.arg("step");
+    const int SAMPLES = 64;
+    
+    int pot = potStr.toInt();
+    if(pot < 0 || pot >= NUM_POTS) {
+      webServer.send(400, "text/plain", "Invalid pot number");
+      return;
+    }
+    
+    if(step == "1") {
+      // Capture minimum value
+      long sum = 0;
+      for(int s = 0; s < SAMPLES; s++) {
+        sum += analogRead(POT_PINS[pot]);
+        delay(2);
+      }
+      potCalibration[pot].minVal = sum / SAMPLES;
+      
+      // Redirect to step 2
+      webServer.sendHeader("Location", "/calibratePB?pot=" + String(pot) + "&step=2");
+      webServer.send(302, "text/plain", "");
+    }
+    else if(step == "2") {
+      // Capture center value
+      long sum = 0;
+      for(int s = 0; s < SAMPLES; s++) {
+        sum += analogRead(POT_PINS[pot]);
+        delay(2);
+      }
+      potCalibration[pot].centerVal = sum / SAMPLES;
+      
+      // Redirect to step 3
+      webServer.sendHeader("Location", "/calibratePB?pot=" + String(pot) + "&step=3");
+      webServer.send(302, "text/plain", "");
+    }
+    else if(step == "3") {
+      // Capture maximum value
+      long sum = 0;
+      for(int s = 0; s < SAMPLES; s++) {
+        sum += analogRead(POT_PINS[pot]);
+        delay(2);
+      }
+      potCalibration[pot].maxVal = sum / SAMPLES;
+      
+      // Save and apply calibration
+      savePotCalibration();
+      applyPotCalibration();
+      
+      // Show success page
+      String html = "<!DOCTYPE html><html><head>";
+      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+      html += "<meta http-equiv='refresh' content='2;url=/calibratePB'>";
+      html += "<style>body{font-family:Arial;margin:20px;text-align:center;} ";
+      html += ".success{background:#d4edda;padding:20px;border-radius:5px;color:#155724;margin:20px auto;max-width:600px;}</style>";
+      html += "</head><body><div class='success'>";
+      html += "<h2>✓ Pot " + String(pot) + " Calibrated!</h2>";
+      html += "<p>Calibration values saved:</p>";
+      html += "<table style='margin:0 auto;text-align:left;'>";
+      html += "<tr><th>Minimum:</th><td>" + String(potCalibration[pot].minVal) + "</td></tr>";
+      html += "<tr><th>Center:</th><td>" + String(potCalibration[pot].centerVal) + "</td></tr>";
+      html += "<tr><th>Maximum:</th><td>" + String(potCalibration[pot].maxVal) + "</td></tr>";
+      html += "</table><p>Redirecting to pot selection...</p></div></body></html>";
+      webServer.send(200, "text/html", html);
+    }
+  }
 }
 
 #if BANK_ENABLED
@@ -1155,18 +1613,32 @@ void handleSaveBank() {
 #endif
 
 void initializeWebServer() {
-  webServer.on("/", handleRoot);
-  webServer.on("/save", HTTP_POST, handleSave);
-  webServer.on("/reset", handleReset);
-  
-  #if BANK_ENABLED
-  webServer.on("/bank", handleBank);
-  webServer.on("/saveBank", HTTP_POST, handleSaveBank);
-  #endif
+  // If in AP mode, redirect everything to WiFi setup
+  if(apMode) {
+    webServer.on("/", handleWiFiSetup);
+    webServer.onNotFound(handleWiFiSetup); // Captive portal
+  } else {
+    webServer.on("/", handleRoot);
+    webServer.on("/save", HTTP_POST, handleSave);
+    webServer.on("/reset", handleReset);
+    webServer.on("/calibratePB", handleCalibratePB);
+    webServer.on("/wifisetup", handleWiFiSetup);
+    
+    #if BANK_ENABLED
+    webServer.on("/bank", handleBank);
+    webServer.on("/saveBank", HTTP_POST, handleSaveBank);
+    #endif
+  }
   
   webServer.begin();
   Serial.println("Web server started on port " + String(WEB_SERVER_PORT));
-  Serial.println("Open http://" + WiFi.localIP().toString() + " in your browser");
+  
+  if(apMode) {
+    Serial.println("WiFi Setup Mode - Connect to AP and visit http://192.168.4.1");
+  } else {
+    Serial.println("Access at: http://" + String(OTA_HOSTNAME) + ".local");
+    Serial.println("or http://" + WiFi.localIP().toString());
+  }
 }
 
 // Reinitialize MIDI controls with new settings
@@ -1215,6 +1687,9 @@ void reinitializeMIDIControls() {
       ccPotentiometers[i] = nullptr;
     }
   }
+  
+  // Re-apply pot calibration after recreating controls
+  applyPotCalibration();
   
   Serial.println("MIDI controls reinitialized with new settings!");
 }
@@ -1392,6 +1867,13 @@ void loop() {
     #if WEB_CONFIG_ENABLED
     webServer.handleClient();
     #endif
+  }
+  
+  // Handle AP mode for WiFi setup
+  if (apMode) {
+    dnsServer.processNextRequest();
+    webServer.handleClient();
+    return; // Don't process MIDI in setup mode
   }
   
   // Don't process MIDI during OTA update
