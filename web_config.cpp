@@ -3,7 +3,6 @@
 #include "web_config.h"
 #include "wifi_manager.h"
 #include "runtime_state.h"
-#include "calibration.h"
 #include "midi_controls.h"
 
 #if WEB_CONFIG_ENABLED
@@ -12,7 +11,6 @@ static void handleWiFiSetup();
 static void handleRoot();
 static void handleSave();
 static void handleReset();
-static void handleCalibratePB();
 #if BANK_ENABLED
 static void handleBank();
 static void handleSaveBank();
@@ -259,7 +257,6 @@ static void handleRoot() {
             <div style="text-align: center; margin: 20px 0;">
                 <button type="submit" class="button">Save Configuration</button>
                 <button type="button" class="button" onclick="location.href='/reset'">Reset to Defaults</button>
-                <button type="button" class="button" onclick="location.href='/calibratePB'">Calibrate Potentiometers</button>
             </div>
         </form>
         <div class="section">
@@ -362,134 +359,6 @@ static void handleReset() {
   reinitializeMIDIControls();
 
   sendRedirect("/");
-}
-
-static void handleCalibratePB() {
-  if (webServer.method() == HTTP_GET) {
-    String potStr = webServer.arg("pot");
-    String step = webServer.arg("step");
-
-    if (potStr == "") {
-      String html = "<!DOCTYPE html><html><head>";
-      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
-      html += "h1{color:#333;} .pot-list{list-style:none;padding:0;} ";
-      html += ".pot-item{background:#f8f9fa;margin:10px 0;padding:15px;border-radius:5px;border-left:4px solid #007bff;} ";
-      html += "button{background:#28a745;color:white;padding:12px 24px;border:none;border-radius:5px;cursor:pointer;font-size:16px;margin:5px;} ";
-      html += "button:hover{background:#218838;} .back{background:#6c757d;} .back:hover{background:#5a6268;} ";
-      html += ".info{color:#666;font-size:14px;margin-top:5px;}</style>";
-      html += "</head><body><div class='container'><h1>Potentiometer Calibration</h1><p>Select a potentiometer to calibrate:</p><ul class='pot-list'>";
-
-      for (int i = 0; i < NUM_POTS; i++) {
-        html += "<li class='pot-item'><strong>Potentiometer " + String(i) + "</strong>";
-        html += "<div class='info'>Pin: " + String(POT_PINS[i]);
-        html += " | Type: " + String(runtime_pot_types[i] == 0 ? "CC" : "Pitch Bend");
-        if (runtime_pot_types[i] == 0) {
-          html += " (CC#" + String(runtime_pot_cc_numbers[i]) + ")";
-        }
-        html += "<br>Current cal: Min=" + String(potCalibration[i].minVal);
-        html += " Center=" + String(potCalibration[i].centerVal);
-        html += " Max=" + String(potCalibration[i].maxVal) + "</div>";
-        html += "<button onclick=\"location.href='/calibratePB?pot=" + String(i) + "&step=1'\">Calibrate</button></li>";
-      }
-
-      html += "</ul><button class='back' onclick=\"location.href='/'\">Back to Home</button></div></body></html>";
-      webServer.send(200, "text/html", html);
-      return;
-    }
-
-    int pot = potStr.toInt();
-    if (pot < 0 || pot >= NUM_POTS) {
-      webServer.send(400, "text/plain", "Invalid pot number");
-      return;
-    }
-
-    auto buildStepPage = [&](const String &title, const String &instruction, const String &formStep) {
-      String html = "<!DOCTYPE html><html><head>";
-      html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-      html += "<style>body{font-family:Arial;margin:20px;} .container{max-width:600px;margin:0 auto;} ";
-      html += "h1{color:#333;} .instruction{background:#fff3cd;padding:20px;border-radius:5px;margin:20px 0;font-size:18px;} ";
-      html += "button{background:#28a745;color:white;padding:15px 30px;border:none;border-radius:5px;cursor:pointer;font-size:18px;margin:10px;} ";
-      html += "button:hover{background:#218838;} .back{background:#6c757d;} .back:hover{background:#5a6268;} ";
-      html += ".step{color:#007bff;font-weight:bold;} .pot-info{background:#e7f3ff;padding:10px;border-radius:5px;margin:10px 0;}</style>";
-      html += "</head><body><div class='container'><h1>Calibrate Pot " + String(pot) + "</h1>";
-      html += "<div class='pot-info'>Pin: " + String(POT_PINS[pot]) + " | ";
-      html += "Type: " + String(runtime_pot_types[pot] == 0 ? "CC" : "Pitch Bend");
-      if (runtime_pot_types[pot] == 0) {
-        html += " (CC#" + String(runtime_pot_cc_numbers[pot]) + ")";
-      }
-      html += "</div><div class='instruction'>" + instruction + "</div>";
-      html += "<form method='POST' action='/calibratePB?pot=" + String(pot) + "&step=" + formStep + "'>";
-      html += "<input type='hidden' name='pot' value='" + String(pot) + "'>";
-      html += "<input type='hidden' name='step' value='" + formStep + "'>";
-      html += "<button type='submit'>Capture</button>";
-      html += "</form><button class='back' onclick=\"location.href='/calibratePB'\">Cancel</button></div></body></html>";
-      webServer.send(200, "text/html", html);
-    };
-
-    if (step == "1") {
-      buildStepPage("Minimum Position", "<p class='step'>STEP 1 of 3: MINIMUM Position</p><strong>Turn Pot " + String(pot) + " fully COUNTER-CLOCKWISE (minimum position)</strong><br><br>This calibrates the lowest value.", "1");
-    } else if (step == "2") {
-      buildStepPage("Center Position", "<p class='step'>STEP 2 of 3: CENTER Position</p><strong>Turn Pot " + String(pot) + " to its physical CENTER position</strong><br><br>This calibrates the middle value.", "2");
-    } else if (step == "3") {
-      buildStepPage("Maximum Position", "<p class='step'>STEP 3 of 3: MAXIMUM Position</p><strong>Turn Pot " + String(pot) + " fully CLOCKWISE (maximum position)</strong><br><br>This calibrates the highest value.", "3");
-    }
-
-    return;
-  }
-
-  String potStr = webServer.arg("pot");
-  String step = webServer.arg("step");
-  const int SAMPLES = 64;
-
-  int pot = potStr.toInt();
-  if (pot < 0 || pot >= NUM_POTS) {
-    webServer.send(400, "text/plain", "Invalid pot number");
-    return;
-  }
-
-  if (step == "1") {
-    long sum = 0;
-    for (int s = 0; s < SAMPLES; s++) {
-      sum += analogRead(POT_PINS[pot]);
-      delay(2);
-    }
-    potCalibration[pot].minVal = sum / SAMPLES;
-    sendRedirect("/calibratePB?pot=" + String(pot) + "&step=2");
-  } else if (step == "2") {
-    long sum = 0;
-    for (int s = 0; s < SAMPLES; s++) {
-      sum += analogRead(POT_PINS[pot]);
-      delay(2);
-    }
-    potCalibration[pot].centerVal = sum / SAMPLES;
-    sendRedirect("/calibratePB?pot=" + String(pot) + "&step=3");
-  } else if (step == "3") {
-    long sum = 0;
-    for (int s = 0; s < SAMPLES; s++) {
-      sum += analogRead(POT_PINS[pot]);
-      delay(2);
-    }
-    potCalibration[pot].maxVal = sum / SAMPLES;
-
-    savePotCalibration();
-    applyPotCalibration();
-
-    String html = "<!DOCTYPE html><html><head>";
-    html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-    html += "<meta http-equiv='refresh' content='2;url=/calibratePB'>";
-    html += "<style>body{font-family:Arial;margin:20px;text-align:center;} ";
-    html += ".success{background:#d4edda;padding:20px;border-radius:5px;color:#155724;margin:20px auto;max-width:600px;}</style>";
-    html += "</head><body><div class='success'>";
-    html += "<h2>✓ Pot " + String(pot) + " Calibrated!</h2>";
-    html += "<p>Calibration values saved:</p>";
-    html += "<table style='margin:0 auto;text-align:left;'>";
-    html += "<tr><th>Minimum:</th><td>" + String(potCalibration[pot].minVal) + "</td></tr>";
-    html += "<tr><th>Center:</th><td>" + String(potCalibration[pot].centerVal) + "</td></tr>";
-    html += "<tr><th>Maximum:</th><td>" + String(potCalibration[pot].maxVal) + "</td></tr>";
-    html += "</table><p>Redirecting to pot selection...</p></div></body></html>";
-    webServer.send(200, "text/html", html);
-  }
 }
 
 #if BANK_ENABLED
@@ -636,7 +505,6 @@ void initializeWebServer() {
     webServer.on("/", handleRoot);
     webServer.on("/save", HTTP_POST, handleSave);
     webServer.on("/reset", handleReset);
-    webServer.on("/calibratePB", handleCalibratePB);
     webServer.on("/wifisetup", handleWiFiSetup);
 #if BANK_ENABLED
     webServer.on("/bank", handleBank);

@@ -1,7 +1,6 @@
 #include <Arduino.h>
 #include "runtime_state.h"
 #include "midi_controls.h"
-#include "calibration.h"
 
 USBMIDI_Interface midi;
 BluetoothMIDI_Interface bmidi;
@@ -124,7 +123,6 @@ void reinitializeMIDIControls() {
     }
   }
 
-  applyPotCalibration();
   Serial.println("MIDI controls reinitialized with new settings!");
 #else
   Serial.println("Web configuration disabled; reinitialize skipped.");

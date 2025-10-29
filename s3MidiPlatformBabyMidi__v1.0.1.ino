@@ -14,7 +14,6 @@
 #include "eeprom_map.h"
 #include "led_utils.h"
 #include "runtime_state.h"
-#include "calibration.h"
 #include "midi_controls.h"
 #include "wifi_manager.h"
 #if WEB_CONFIG_ENABLED
@@ -57,12 +56,10 @@ void setup() {
   }
 
   loadConfigFromEEPROM();
-  loadPotCalibration();
 
   Serial1.begin(MIDI_BAUD_RATE, SERIAL_8N1, SERIAL_MIDI_RX, SERIAL_MIDI_TX);
 
   initializeMIDIControls();
-  applyPotCalibration();
 
   Control_Surface.begin();
 
