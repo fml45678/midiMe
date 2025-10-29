@@ -9,6 +9,7 @@ CRGB runtime_led_color_off = LED_COLOR_OFF;
 int runtime_button_notes[NUM_BUTTONS];
 int runtime_pot_cc_numbers[NUM_POTS];
 int runtime_pot_types[NUM_POTS];
+bool runtime_pot_inverted[NUM_POTS];
 int runtime_midi_channel = MIDI_CHANNEL;
 
 #if BANK_ENABLED
@@ -18,6 +19,7 @@ int currentBank = 0;
 int bank_button_notes[NUM_BANKS][NUM_BUTTONS];
 int bank_pot_cc_numbers[NUM_BANKS][NUM_POTS];
 int bank_pot_types[NUM_BANKS][NUM_POTS];
+bool bank_pot_inverted[NUM_BANKS][NUM_POTS];
 #endif
 
 void loadConfigFromEEPROM() {
@@ -42,6 +44,10 @@ void loadConfigFromEEPROM() {
     if (runtime_pot_types[i] < 0 || runtime_pot_types[i] > 1) {
       runtime_pot_types[i] = POT_TYPES[i];
     }
+  }
+
+  for (int i = 0; i < NUM_POTS; i++) {
+    EEPROM.get(POT_INVERTED_ADDR + i * sizeof(bool), runtime_pot_inverted[i]);
   }
 
   EEPROM.get(MIDI_CHANNEL_ADDR, runtime_midi_channel);
@@ -103,6 +109,11 @@ void loadConfigFromEEPROM() {
         bank_pot_types[bank][i] = POT_TYPES[i];
       }
     }
+
+    for (int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (NUM_POTS * sizeof(int) * 2) + (i * sizeof(bool));
+      EEPROM.get(offset, bank_pot_inverted[bank][i]);
+    }
   }
 
   Serial.print("Banking ");
@@ -135,6 +146,10 @@ void saveConfigToEEPROM() {
     EEPROM.put(POT_TYPES_ADDR + i * sizeof(int), runtime_pot_types[i]);
   }
 
+  for (int i = 0; i < NUM_POTS; i++) {
+    EEPROM.put(POT_INVERTED_ADDR + i * sizeof(bool), runtime_pot_inverted[i]);
+  }
+
   EEPROM.put(MIDI_CHANNEL_ADDR, runtime_midi_channel);
   EEPROM.put(LED_COLOR_ON_ADDR, runtime_led_color_on);
   EEPROM.put(LED_COLOR_OFF_ADDR, runtime_led_color_off);
@@ -159,6 +174,11 @@ void saveConfigToEEPROM() {
     for (int i = 0; i < NUM_POTS; i++) {
       int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (NUM_POTS * sizeof(int)) + (i * sizeof(int));
       EEPROM.put(offset, bank_pot_types[bank][i]);
+    }
+
+    for (int i = 0; i < NUM_POTS; i++) {
+      int offset = bankOffset + (NUM_BUTTONS * sizeof(int)) + (NUM_POTS * sizeof(int) * 2) + (i * sizeof(bool));
+      EEPROM.put(offset, bank_pot_inverted[bank][i]);
     }
   }
 #endif

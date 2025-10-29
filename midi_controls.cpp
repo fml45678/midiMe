@@ -30,6 +30,7 @@ void initializeMIDIControls() {
     for (int i = 0; i < NUM_POTS; i++) {
       runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
       runtime_pot_types[i] = bank_pot_types[currentBank][i];
+      runtime_pot_inverted[i] = bank_pot_inverted[currentBank][i];
     }
   }
 #endif
@@ -39,6 +40,12 @@ void initializeMIDIControls() {
       BUTTON_PINS[i],
       {runtime_button_notes[i], Channel_1 + (runtime_midi_channel - 1)}
     );
+#if BANK_ENABLED
+    // If this button is the bank button, set velocity to 0 (no MIDI output)
+    if (bankingEnabled && i == bankButton) {
+      buttons[i]->setVelocity(0);
+    }
+#endif
   }
 
   for (int i = 0; i < NUM_POTS; i++) {
@@ -47,12 +54,18 @@ void initializeMIDIControls() {
         POT_PINS[i],
         {runtime_pot_cc_numbers[i], Channel_1 + (runtime_midi_channel - 1)}
       );
+      if (runtime_pot_inverted[i]) {
+        ccPotentiometers[i]->invert();
+      }
       pbPotentiometers[i] = nullptr;
     } else {
       pbPotentiometers[i] = new PBPotentiometer(
         POT_PINS[i],
         Channel_1 + (runtime_midi_channel - 1)
       );
+      if (runtime_pot_inverted[i]) {
+        pbPotentiometers[i]->invert();
+      }
       ccPotentiometers[i] = nullptr;
     }
   }
@@ -105,6 +118,12 @@ void reinitializeMIDIControls() {
       BUTTON_PINS[i],
       {runtime_button_notes[i], Channel_1 + (runtime_midi_channel - 1)}
     );
+#if BANK_ENABLED
+    // If this button is the bank button, set velocity to 0 (no MIDI output)
+    if (bankingEnabled && i == bankButton) {
+      buttons[i]->setVelocity(0);
+    }
+#endif
   }
 
   for (int i = 0; i < NUM_POTS; i++) {
@@ -113,12 +132,18 @@ void reinitializeMIDIControls() {
         POT_PINS[i],
         {runtime_pot_cc_numbers[i], Channel_1 + (runtime_midi_channel - 1)}
       );
+      if (runtime_pot_inverted[i]) {
+        ccPotentiometers[i]->invert();
+      }
       pbPotentiometers[i] = nullptr;
     } else {
       pbPotentiometers[i] = new PBPotentiometer(
         POT_PINS[i],
         Channel_1 + (runtime_midi_channel - 1)
       );
+      if (runtime_pot_inverted[i]) {
+        pbPotentiometers[i]->invert();
+      }
       ccPotentiometers[i] = nullptr;
     }
   }
@@ -151,6 +176,7 @@ void switchToBank(int newBank) {
   for (int i = 0; i < NUM_POTS; i++) {
     runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
     runtime_pot_types[i] = bank_pot_types[currentBank][i];
+    runtime_pot_inverted[i] = bank_pot_inverted[currentBank][i];
   }
 
   reinitializeMIDIControls();

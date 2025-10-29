@@ -13,16 +13,9 @@
 #if OTA_ENABLED || WEB_CONFIG_ENABLED
 static bool wifiConnected = false;
 static bool apMode = false;
-static bool wifiEnabled = false;
-static bool wifiSetupCompleteFlag = false;
-static unsigned long bootTime = 0;
 static unsigned long wifiConnectStart = 0;
 static String savedSSID;
 static String savedPassword;
-#if OTA_ENABLED
-static constexpr unsigned long WIFI_ENABLE_WINDOW = 5000;
-static constexpr unsigned long WIFI_ENABLE_HOLD_TIME = 3000;
-#endif
 #if WEB_CONFIG_ENABLED
 static DNSServer dnsServer;
 static constexpr byte DNS_PORT = 53;
@@ -139,6 +132,7 @@ void initializeWiFi() {
       }
 #endif
 
+      // Show solid green for 3 seconds to indicate successful connection
 #if USE_TRADITIONAL_LEDS
       for (int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
         digitalWrite(LED_PINS[i], HIGH);
@@ -150,7 +144,7 @@ void initializeWiFi() {
       }
       FastLED.show();
 #endif
-      delay(1000);
+      delay(3000);
 
 #if USE_TRADITIONAL_LEDS
       for (int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
@@ -188,9 +182,15 @@ void initializeWiFi() {
   dnsServer.start(DNS_PORT, "*", IP);
 #endif
 
+  // Show solid purple for 3 seconds to indicate AP mode
 #if NUM_LEDS > 0
   for (int i = 0; i < NUM_LEDS; i++) {
     leds[i] = CRGB::Purple;
+  }
+  FastLED.show();
+  delay(3000);
+  for (int i = 0; i < NUM_LEDS; i++) {
+    leds[i] = runtime_led_color_off;
   }
   FastLED.show();
 #endif
@@ -210,30 +210,6 @@ void wifiProcessDNS() {
     dnsServer.processNextRequest();
   }
 #endif
-}
-
-bool wifiIsEnabled() {
-  return wifiEnabled;
-}
-
-void wifiSetEnabled(bool value) {
-  wifiEnabled = value;
-}
-
-bool wifiSetupComplete() {
-  return wifiSetupCompleteFlag;
-}
-
-void wifiMarkSetupComplete(bool value) {
-  wifiSetupCompleteFlag = value;
-}
-
-unsigned long wifiBootTime() {
-  return bootTime;
-}
-
-void wifiSetBootTime(unsigned long value) {
-  bootTime = value;
 }
 
 DNSServer &wifiDnsServer() {
@@ -367,67 +343,5 @@ bool otaInProgress() {
 
 void setOtaInProgress(bool value) {
   otaInProgressFlag = value;
-}
-#endif
-
-#if OTA_ENABLED
-void checkWiFiEnableSequence() {
-  if (millis() - bootTime > WIFI_ENABLE_WINDOW) {
-    if (!wifiSetupCompleteFlag) {
-      wifiSetupCompleteFlag = true;
-      Serial.println("WiFi enable window closed");
-    }
-    return;
-  }
-
-  static unsigned long buttonPressStart = 0;
-  static bool buttonWasPressed = false;
-
-  bool buttonPressed = (buttons[0] != nullptr && buttons[0]->getButtonState() == Button::Pressed);
-
-  if (buttonPressed && !buttonWasPressed) {
-    buttonPressStart = millis();
-    buttonWasPressed = true;
-  } else if (!buttonPressed && buttonWasPressed) {
-    buttonWasPressed = false;
-  } else if (buttonPressed && buttonWasPressed) {
-    if (millis() - buttonPressStart >= WIFI_ENABLE_HOLD_TIME && !wifiEnabled) {
-      wifiEnabled = true;
-  wifiSetupCompleteFlag = true;
-      Serial.println("WiFi enable sequence detected (button held)!");
-
-      for (int flash = 0; flash < 3; flash++) {
-#if USE_TRADITIONAL_LEDS
-        for (int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-          digitalWrite(LED_PINS[i], HIGH);
-        }
-        delay(200);
-        for (int i = 0; i < NUM_TRADITIONAL_LEDS; i++) {
-          digitalWrite(LED_PINS[i], LOW);
-        }
-        delay(200);
-#else
-        for (int i = 0; i < NUM_LEDS; i++) {
-          leds[i] = CRGB::Cyan;
-        }
-        FastLED.show();
-        delay(200);
-        for (int i = 0; i < NUM_LEDS; i++) {
-          leds[i] = runtime_led_color_off;
-        }
-        FastLED.show();
-        delay(200);
-#endif
-      }
-
-      initializeWiFi();
-      if (wifiConnected) {
-        initializeOTA();
-#if WEB_CONFIG_ENABLED
-        initializeWebServer();
-#endif
-      }
-    }
-  }
 }
 #endif

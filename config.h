@@ -37,7 +37,7 @@
 
 // MIDI Channel (1-16)
 // All buttons and potentiometers will use this channel
-#define MIDI_CHANNEL 3
+#define MIDI_CHANNEL 1
 
 // Sleep timeout in minutes (device will sleep after this period of inactivity)
 #define SLEEP_TIMEOUT_MINUTES 4
@@ -96,11 +96,12 @@ const int POT_TYPES[NUM_POTS] = {
 
 // Traditional LED configuration (non-addressable LEDs)
 #define USE_TRADITIONAL_LEDS true
-#define NUM_TRADITIONAL_LEDS 1
+#define NUM_TRADITIONAL_LEDS 2
 
 // Traditional LED pin numbers
 const int LED_PINS[NUM_TRADITIONAL_LEDS] = {
-  1   // LED 1 (corresponds to button activity)
+  1,  // LED 1 (Bank 1 indicator or button activity)
+  2   // LED 2 (Bank 2 indicator)
 };
 
 // LED strip settings (disabled when using traditional LEDs)
@@ -153,7 +154,7 @@ const int LED_PINS[NUM_TRADITIONAL_LEDS] = {
 #define BANK_ENABLED true
 
 // Number of banks (2-8 recommended)
-#define NUM_BANKS 4
+#define NUM_BANKS 2
 
 // Bank button assignment (-1 = disabled, 0 = button index for single button)
 // Set to the index of the button that will cycle through banks

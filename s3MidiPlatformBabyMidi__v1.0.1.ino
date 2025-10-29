@@ -64,6 +64,7 @@ void setup() {
   Control_Surface.begin();
 
 #if OTA_ENABLED || WEB_CONFIG_ENABLED
+  // Initialize WiFi (always on)
   loadWiFiCredentials();
   initializeWiFi();
 
@@ -76,8 +77,6 @@ void setup() {
   #if WEB_CONFIG_ENABLED
   initializeWebServer();
   #endif
-
-  wifiSetBootTime(millis());
 #endif
 
   Serial.println(F("Setup complete."));
@@ -96,8 +95,6 @@ void loop() {
   if (otaInProgress()) {
     return;
   }
-
-  checkWiFiEnableSequence();
 #endif
 
 #if WEB_CONFIG_ENABLED
@@ -110,35 +107,67 @@ void loop() {
 
   Control_Surface.loop();
 
+#if USE_TRADITIONAL_LEDS
+  // LED handling
+#if BANK_ENABLED && WEB_CONFIG_ENABLED
+  if (bankingEnabled && bankButton >= 0) {
+    // Bank mode: show which bank is active
+    // LED 1 (pin 1) = Bank 0, LED 2 (pin 2) = Bank 1
+    digitalWrite(LED_PINS[0], currentBank == 0 ? HIGH : LOW);
+    if (NUM_TRADITIONAL_LEDS > 1) {
+      digitalWrite(LED_PINS[1], currentBank == 1 ? HIGH : LOW);
+    }
+  } else
+#endif
+  {
+    // Non-bank mode or banking disabled: show button press activity
+    bool anyButtonPressed = false;
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+      if (buttons[i] != nullptr && buttons[i]->getButtonState() == Button::Pressed) {
+        anyButtonPressed = true;
+        break;
+      }
+    }
+    for (int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
+      digitalWrite(LED_PINS[j], anyButtonPressed ? HIGH : LOW);
+    }
+  }
+#endif
+
+#if 0 && USE_TRADITIONAL_LEDS
+  // Old code - replaced above
+#elif USE_TRADITIONAL_LEDS && 0
+  // Button activity mode (no banking)
+  bool anyButtonPressed = false;
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    if (buttons[i] != nullptr && buttons[i]->getButtonState() == Button::Pressed) {
+      anyButtonPressed = true;
+      break;
+    }
+  }
+  for (int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
+    digitalWrite(LED_PINS[j], anyButtonPressed ? HIGH : LOW);
+  }
+#endif
+
+#if NUM_LEDS > 0
+  // Addressable LED handling for button press
   for (int i = 0; i < NUM_BUTTONS; i++) {
     if (buttons[i] == nullptr) {
       continue;
     }
 
     if (buttons[i]->getButtonState() == Button::Falling) {
-#if USE_TRADITIONAL_LEDS
-      for (int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
-        digitalWrite(LED_PINS[j], HIGH);
-      }
-#endif
-#if NUM_LEDS > 0
       for (int j = 0; j < NUM_LEDS; j++) {
         leds[j] = runtime_led_color_on;
       }
       FastLED.show();
-#endif
     } else if (buttons[i]->getButtonState() == Button::Rising) {
-#if USE_TRADITIONAL_LEDS
-      for (int j = 0; j < NUM_TRADITIONAL_LEDS; j++) {
-        digitalWrite(LED_PINS[j], LOW);
-      }
-#endif
-#if NUM_LEDS > 0
       for (int j = 0; j < NUM_LEDS; j++) {
         leds[j] = runtime_led_color_off;
       }
       FastLED.show();
-#endif
     }
   }
+#endif
 }

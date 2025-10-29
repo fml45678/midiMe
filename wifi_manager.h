@@ -26,13 +26,6 @@ bool wifiIsConnected();
 bool wifiInAPMode();
 void wifiProcessDNS();
 
-bool wifiIsEnabled();
-void wifiSetEnabled(bool value);
-bool wifiSetupComplete();
-void wifiMarkSetupComplete(bool value);
-unsigned long wifiBootTime();
-void wifiSetBootTime(unsigned long value);
-
 DNSServer &wifiDnsServer();
 #endif
 
@@ -41,10 +34,6 @@ void initializeOTA();
 void handleOTA();
 bool otaInProgress();
 void setOtaInProgress(bool value);
-#endif
-
-#if OTA_ENABLED
-void checkWiFiEnableSequence();
 #endif
 
 #endif

@@ -178,6 +178,7 @@ static void handleRoot() {
     html += "</select>";
     String ccDisplay = runtime_pot_types[i] == 0 ? "" : " style=\"display:none;\"";
     html += "<input type=\"number\" name=\"pot" + String(i) + "\" value=\"" + String(runtime_pot_cc_numbers[i]) + "\" min=\"0\" max=\"127\"" + ccDisplay + " id=\"potcc" + String(i) + "\">";
+    html += "<label style=\"margin-left: 15px;\"><input type=\"checkbox\" name=\"potinvert" + String(i) + "\" value=\"1\"" + String(runtime_pot_inverted[i] ? " checked" : "") + "> Inverted</label>";
     if (runtime_pot_types[i] == 0) {
       html += "<span style=\"margin-left: 10px; color: #666;\">CC: " + String(runtime_pot_cc_numbers[i]) + "</span>";
     } else {
@@ -301,6 +302,11 @@ static void handleSave() {
         runtime_pot_cc_numbers[i] = cc;
       }
     }
+  }
+
+  for (int i = 0; i < NUM_POTS; i++) {
+    String paramName = "potinvert" + String(i);
+    runtime_pot_inverted[i] = webServer.hasArg(paramName);
   }
 
   if (webServer.hasArg("channel")) {
@@ -429,6 +435,7 @@ static void handleBank() {
     html += "<option value=\"1\"" + String(bank_pot_types[bank][i] == 1 ? " selected" : "") + ">Pitch Bend</option>";
     html += "</select>";
     html += "<input type=\"number\" name=\"pot" + String(i) + "\" value=\"" + String(bank_pot_cc_numbers[bank][i]) + "\" min=\"0\" max=\"127\">";
+    html += "<label style=\"margin-left: 15px;\"><input type=\"checkbox\" name=\"potinvert" + String(i) + "\" value=\"1\"" + String(bank_pot_inverted[bank][i] ? " checked" : "") + "> Inverted</label>";
     html += "</div>";
   }
 
@@ -485,6 +492,9 @@ static void handleSaveBank() {
         bank_pot_cc_numbers[bank][i] = cc;
       }
     }
+
+    String invertParam = "potinvert" + String(i);
+    bank_pot_inverted[bank][i] = webServer.hasArg(invertParam);
   }
 
   saveConfigToEEPROM();
