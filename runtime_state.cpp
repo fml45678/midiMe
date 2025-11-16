@@ -47,13 +47,45 @@ void loadConfigFromEEPROM() {
   }
 
   for (int i = 0; i < NUM_POTS; i++) {
-    EEPROM.get(POT_INVERTED_ADDR + i * sizeof(bool), runtime_pot_inverted[i]);
+    uint8_t invertedValue;
+    EEPROM.get(POT_INVERTED_ADDR + i * sizeof(bool), invertedValue);
+    // If EEPROM is uninitialized (0xFF) or invalid, use default
+    if (invertedValue == 0xFF || invertedValue > 1) {
+      runtime_pot_inverted[i] = POT_INVERTED[i];
+    } else {
+      runtime_pot_inverted[i] = (invertedValue != 0);
+    }
   }
 
   EEPROM.get(MIDI_CHANNEL_ADDR, runtime_midi_channel);
   if (runtime_midi_channel < 1 || runtime_midi_channel > 16) {
     runtime_midi_channel = MIDI_CHANNEL;
   }
+
+  // Debug: Print what we loaded
+  Serial.print("  Loaded button notes: ");
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    Serial.print(runtime_button_notes[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  Loaded pot CC numbers: ");
+  for (int i = 0; i < NUM_POTS; i++) {
+    Serial.print(runtime_pot_cc_numbers[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  Loaded pot types: ");
+  for (int i = 0; i < NUM_POTS; i++) {
+    Serial.print(runtime_pot_types[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  Loaded MIDI channel: ");
+  Serial.println(runtime_midi_channel);
 
   uint32_t colorOn;
   uint32_t colorOff;
@@ -133,6 +165,31 @@ void loadConfigFromEEPROM() {
 
 void saveConfigToEEPROM() {
   Serial.println("Saving configuration to EEPROM...");
+  
+  // Debug: Print what we're saving
+  Serial.print("  Button notes: ");
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    Serial.print(runtime_button_notes[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  Pot CC numbers: ");
+  for (int i = 0; i < NUM_POTS; i++) {
+    Serial.print(runtime_pot_cc_numbers[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  Pot types: ");
+  for (int i = 0; i < NUM_POTS; i++) {
+    Serial.print(runtime_pot_types[i]);
+    Serial.print(" ");
+  }
+  Serial.println();
+  
+  Serial.print("  MIDI channel: ");
+  Serial.println(runtime_midi_channel);
 
   for (int i = 0; i < NUM_BUTTONS; i++) {
     EEPROM.put(BUTTON_NOTES_ADDR + i * sizeof(int), runtime_button_notes[i]);
@@ -183,6 +240,9 @@ void saveConfigToEEPROM() {
   }
 #endif
 
-  EEPROM.commit();
-  Serial.println("Configuration saved to EEPROM");
+  if (!EEPROM.commit()) {
+    Serial.println("ERROR: EEPROM.commit() failed!");
+  } else {
+    Serial.println("Configuration saved to EEPROM successfully");
+  }
 }

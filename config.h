@@ -90,6 +90,13 @@ const int POT_TYPES[NUM_POTS] = {
   0    // Pot 2: CC (Pan)
 };
 
+// Potentiometer inverted state (false = normal, true = inverted)
+// Set to true to reverse the direction of a potentiometer
+const bool POT_INVERTED[NUM_POTS] = {
+  false,  // Pot 1: Not inverted
+  false   // Pot 2: Not inverted
+};
+
 // =============================================================================
 // LED CONFIGURATION
 // =============================================================================

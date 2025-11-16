@@ -79,6 +79,11 @@ void initializeWiFi() {
   wifiConnected = false;
   apMode = false;
 
+  // Disconnect and clear any previous WiFi state to ensure clean start
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  delay(100);
+
   if (savedSSID.length() > 0) {
     Serial.print("Connecting to WiFi: ");
     Serial.println(savedSSID);
@@ -168,6 +173,12 @@ void initializeWiFi() {
 
   apMode = true;
   String apSSID = String(OTA_HOSTNAME) + "_Setup";
+  
+  // Ensure clean WiFi state before starting AP mode
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  delay(100);
+  
   WiFi.mode(WIFI_AP);
   WiFi.softAP(apSSID.c_str());
 

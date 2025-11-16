@@ -1,6 +1,32 @@
 #include <Arduino.h>
 #include "runtime_state.h"
 #include "midi_controls.h"
+#include "config.h"
+
+// =============================================================================
+// POTENTIOMETER CALIBRATION CONSTANTS
+// =============================================================================
+
+// Potentiometer calibration (14-bit resolution: 0-16383)
+// Adjust these values to eliminate dead zones at the ends of travel
+// Turn pot fully left to find minimum, fully right to find maximum
+constexpr analog_t POT_MAX_RAW_VALUE = 16383;  // 2^14 - 1
+constexpr analog_t POT_MIN_VALUE = 300;  // About 256
+constexpr analog_t POT_MAX_VALUE = 14500;  // About 16127
+
+// =============================================================================
+// POTENTIOMETER MAPPING FUNCTION
+// =============================================================================
+
+// Maps raw potentiometer values to eliminate dead zones
+analog_t potMappingFunction(analog_t raw) {
+  raw = constrain(raw, POT_MIN_VALUE, POT_MAX_VALUE);
+  return map(raw, POT_MIN_VALUE, POT_MAX_VALUE, 0, POT_MAX_RAW_VALUE);
+}
+
+// =============================================================================
+// CONTROL SURFACE OBJECTS
+// =============================================================================
 
 USBMIDI_Interface midi;
 BluetoothMIDI_Interface bmidi;
@@ -20,20 +46,20 @@ void initializeMIDIControls() {
   Serial.println("Initializing MIDI controls...");
 
 #if WEB_CONFIG_ENABLED
-#if BANK_ENABLED
-  if (bankingEnabled) {
-    for (int i = 0; i < NUM_BUTTONS; i++) {
-      if (i != bankButton) {
-        runtime_button_notes[i] = bank_button_notes[currentBank][i];
-      }
-    }
-    for (int i = 0; i < NUM_POTS; i++) {
-      runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
-      runtime_pot_types[i] = bank_pot_types[currentBank][i];
-      runtime_pot_inverted[i] = bank_pot_inverted[currentBank][i];
-    }
-  }
-#endif
+// #if BANK_ENABLED
+//   if (bankingEnabled) {
+//     for (int i = 0; i < NUM_BUTTONS; i++) {
+//       if (i != bankButton) {
+//         runtime_button_notes[i] = bank_button_notes[currentBank][i];
+//       }
+//     }
+//     for (int i = 0; i < NUM_POTS; i++) {
+//       runtime_pot_cc_numbers[i] = bank_pot_cc_numbers[currentBank][i];
+//       runtime_pot_types[i] = bank_pot_types[currentBank][i];
+//       runtime_pot_inverted[i] = bank_pot_inverted[currentBank][i];
+//     }
+//   }
+// #endif
 
   for (int i = 0; i < NUM_BUTTONS; i++) {
     buttons[i] = new NoteButton(
@@ -54,6 +80,7 @@ void initializeMIDIControls() {
         POT_PINS[i],
         {runtime_pot_cc_numbers[i], Channel_1 + (runtime_midi_channel - 1)}
       );
+      ccPotentiometers[i]->map(potMappingFunction);
       if (runtime_pot_inverted[i]) {
         ccPotentiometers[i]->invert();
       }
@@ -63,6 +90,7 @@ void initializeMIDIControls() {
         POT_PINS[i],
         Channel_1 + (runtime_midi_channel - 1)
       );
+      pbPotentiometers[i]->map(potMappingFunction);
       if (runtime_pot_inverted[i]) {
         pbPotentiometers[i]->invert();
       }
@@ -83,12 +111,14 @@ void initializeMIDIControls() {
         POT_PINS[i],
         {POT_CC_NUMBERS[i], Channel_1 + (MIDI_CHANNEL - 1)}
       );
+      ccPotentiometers[i]->map(potMappingFunction);
       pbPotentiometers[i] = nullptr;
     } else {
       pbPotentiometers[i] = new PBPotentiometer(
         POT_PINS[i],
         Channel_1 + (MIDI_CHANNEL - 1)
       );
+      pbPotentiometers[i]->map(potMappingFunction);
       ccPotentiometers[i] = nullptr;
     }
   }
@@ -132,6 +162,7 @@ void reinitializeMIDIControls() {
         POT_PINS[i],
         {runtime_pot_cc_numbers[i], Channel_1 + (runtime_midi_channel - 1)}
       );
+      ccPotentiometers[i]->map(potMappingFunction);
       if (runtime_pot_inverted[i]) {
         ccPotentiometers[i]->invert();
       }
@@ -141,6 +172,7 @@ void reinitializeMIDIControls() {
         POT_PINS[i],
         Channel_1 + (runtime_midi_channel - 1)
       );
+      pbPotentiometers[i]->map(potMappingFunction);
       if (runtime_pot_inverted[i]) {
         pbPotentiometers[i]->invert();
       }
